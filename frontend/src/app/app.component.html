@@ -1,0 +1,13 @@
+<header class="topbar">
+  <strong class="logo">DSAM</strong>
+  <nav>
+    @for (m of modes; track m.path) {
+      <a [routerLink]="m.path" routerLinkActive="on">{{ m.label }}</a>
+    }
+  </nav>
+  <button class="theme-toggle" (click)="toggleTheme()">{{ theme() === 'dark' ? 'Light theme' : 'Dark theme' }}</button>
+</header>
+
+<main class="page">
+  <router-outlet />
+</main>
