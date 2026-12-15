@@ -1,5 +1,12 @@
-/** Saves a Blob to the user's computer through the browser's download mechanism. */
+/**
+ * Saves a Blob to the user's computer. Browsers use their download mechanism. The desktop app's webview drops
+ * downloads, so there the local server writes the file (see Dsam.Desktop; it also sets the cookie we look for).
+ */
 export function downloadBlob(blob: Blob, filename: string) {
+  if (document.cookie.includes('dsam-desktop=1')) {
+    void saveThroughDesktop(blob, filename);
+    return;
+  }
   const url = URL.createObjectURL(blob);
   const a = document.createElement('a');
   a.href = url;
@@ -8,6 +15,17 @@ export function downloadBlob(blob: Blob, filename: string) {
   a.click();
   a.remove();
   setTimeout(() => URL.revokeObjectURL(url), 1000);
+}
+
+/** Success is announced by the desktop app itself; only failure needs handling here. */
+async function saveThroughDesktop(blob: Blob, filename: string) {
+  try {
+    const url = `/api/desktop/download?name=${encodeURIComponent(filename)}`;
+    const response = await fetch(url, { method: 'POST', body: blob });
+    if (!response.ok) throw new Error(response.statusText);
+  } catch {
+    alert(`Could not save ${filename} to your Downloads folder.`);
+  }
 }
 
 /** Removes characters that are not allowed in file names on common systems. */

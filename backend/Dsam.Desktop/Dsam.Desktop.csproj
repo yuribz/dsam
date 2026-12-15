@@ -1,0 +1,29 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <PropertyGroup>
+    <OutputType>WinExe</OutputType>
+    <TargetFramework>net10.0</TargetFramework>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <AssemblyName>dsam</AssemblyName>
+    <AngularDist>$(MSBuildThisFileDirectory)../../frontend/dist/frontend/browser</AngularDist>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <FrameworkReference Include="Microsoft.AspNetCore.App" />
+    <PackageReference Include="Photino.NET" Version="4.0.16" />
+    <ProjectReference Include="../Dsam.Api/Dsam.Api.csproj" />
+  </ItemGroup>
+
+  <!-- The built Angular app ships next to the executable as wwwroot/. -->
+  <ItemGroup>
+    <Content Include="$(AngularDist)/**/*" Link="wwwroot/%(RecursiveDir)%(Filename)%(Extension)"
+             CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
+  </ItemGroup>
+
+  <Target Name="RequireAngularBuild" BeforeTargets="BeforeBuild">
+    <Error Condition="!Exists('$(AngularDist)/index.html')"
+           Text="The Angular app is not built. Run: cd frontend &amp;&amp; npm install &amp;&amp; npx ng build" />
+  </Target>
+
+</Project>

@@ -6,4 +6,9 @@
     <ImplicitUsings>enable</ImplicitUsings>
   </PropertyGroup>
 
+  <ItemGroup>
+    <!-- Saved assets from local runs must never be copied into builds. -->
+    <Content Remove="data/**" />
+  </ItemGroup>
+
 </Project>

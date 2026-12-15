@@ -48,6 +48,27 @@ docker run -p 8080:8080 -v dsam-data:/data dsam
 - Runs as a non-root user and listens on 8080. Unknown `/api/...` paths return 404; other paths fall back to `index.html`.
 - Data: assets live in `/data` (`index.json` + `files/`), a volume (`dsam-data` in the compose file). Set a different location with `Storage__DataPath` (config key `Storage:DataPath`); without it the app uses `backend/Dsam.Api/data/` as before.
 
+## Desktop app
+
+`backend/Dsam.Desktop` is a [Photino](https://www.tryphotino.io/) window around the same API and Angular app, in one process.
+
+```bash
+cd frontend && npm install && npx ng build && cd ..     # the desktop build copies this into wwwroot/
+dotnet run --project backend/Dsam.Desktop
+
+# a folder you can copy elsewhere, with .NET included
+dotnet publish backend/Dsam.Desktop -c Release -r linux-x64 --self-contained -o publish
+./publish/dsam
+```
+
+- Rebuild the Angular app (`npx ng build`) after changing the frontend.
+- Linux needs WebKitGTK 4.1 (Fedora: `webkit2gtk4.1`). Only Linux x64 has been tested.
+- The export tools above are not bundled; install them on the machine that runs the app.
+- Assets are saved in `~/.local/share/dsam` on Linux (`Storage__DataPath` overrides). This is a separate library from the web version's.
+- Exports go to your Downloads folder, with a system notification. There is no save dialog.
+- The server listens on 127.0.0.1 only, and accepts requests only from the app's own window (a token made at each launch).
+- One copy can run at a time.
+
 ## What each mode does
 
 **Raster** (`B` brush, `P` pencil, `E` eraser, `U` shapes, `G` fill, `I` eyedropper, `M` select)
@@ -106,13 +127,19 @@ Work happens in the browser wherever possible; the server is only used for forma
 
 ```
 backend/Dsam.Api/
-  Program.cs                    app setup: DI, JSON options, routes
+  Program.cs                    web server entry point
+  DsamApp.cs                    app setup: DI, JSON options, routes (shared with the desktop app)
   Models/Asset.cs               Asset record + AssetKind enum
   Models/AssetRules.cs          allowed extensions and MIME types per kind
   Services/AssetStore.cs        storage: in-memory index saved to JSON, bytes on disk
   Services/FileConverter.cs     converter specs (model/image/audio) + the one process runner
   Endpoints/AssetEndpoints.cs   /api/assets routes
   Endpoints/ConvertEndpoints.cs /api/convert routes
+
+backend/Dsam.Desktop/
+  Program.cs                    starts the server and opens the window
+  LocalGuard.cs                 lets only that window use the server
+  Downloads.cs                  writes exports to the Downloads folder
 
 frontend/src/app/
   core/asset.service.ts         all HTTP calls to the API
