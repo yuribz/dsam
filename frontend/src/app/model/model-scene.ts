@@ -420,7 +420,7 @@ export class ModelScene {
     this.clearContent();
     this.content.add(gltf.scene);
     this.applyShadows();
-    this.emit(); // so the menu bar's object count is refreshed
+    this.emit(); // the editor refreshes its object count from this
   }
 
   async exportGlb(): Promise<ArrayBuffer> {

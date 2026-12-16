@@ -49,6 +49,8 @@ export class ModelEditorComponent implements AfterViewInit, OnDestroy, UnsavedWo
   readonly toolLabel = computed(() => this.tools.find(t => t.id === this.mode())?.label ?? '');
   color = signal('#3b6cf6');
   info = signal<SelectionInfo | null>(null);
+  /** Objects in the scene, for the menu bar. A signal, so it refreshes even when a change happens outside Angular. */
+  objectCount = signal(0);
   /** Scale keeps the object's proportions when on. Only shown while the Scale tool is active. */
   uniform = signal(true);
   showHelp = signal(false);
@@ -65,8 +67,10 @@ export class ModelEditorComponent implements AfterViewInit, OnDestroy, UnsavedWo
   // --- lifecycle -----------------------------------------------------------
 
   ngAfterViewInit() {
+    // The scene reports every add, delete, load and selection change here.
     this.scene.onSelectionChange = info => {
       this.info.set(info);
+      this.objectCount.set(this.scene.objectCount);
       if (info?.color) this.color.set(info.color); // the colour box follows the selection
     };
     this.scene.init(this.hostRef().nativeElement);
