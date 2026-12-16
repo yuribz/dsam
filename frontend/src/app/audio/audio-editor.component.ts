@@ -5,186 +5,79 @@ import { firstValueFrom } from 'rxjs';
 import { Asset, AssetService } from '../core/asset.service';
 import { EditorDocument } from '../core/editor-document';
 import { describeError } from '../core/errors';
-import { isTyping } from '../core/keyboard';
+import { UndoHistory } from '../core/history';
+import { Shortcut, isTyping } from '../core/keyboard';
 import { MenuState } from '../core/menu-state';
 import { UnsavedWork } from '../core/unsaved';
 import { EditorFrameComponent } from '../shared/editor-frame.component';
 import { FileMenuComponent } from '../shared/file-menu.component';
+import { IconComponent } from '../shared/icon.component';
+import { MenuComponent } from '../shared/menu.component';
+import { ShortcutHelpComponent } from '../shared/shortcut-help.component';
 import {
-  Clip, Track, applyEffects, audibleTracks, dbToGain, decodeClip, duration, encodeWav, mixdown, normalize,
-  peakOf, removeRange, slice, timelineLength, waveformPeaks, frames,
+  Track, applyEffects, audibleTracks, decodeClip, duration, encodeWav, frames, mixdown, normalize,
+  peakOf, removeRange, slice, timelineLength, waveformPeaks,
 } from './audio-engine';
+import { Player } from './playback';
+import { Recorder } from './recorder';
 
-const LANE_HEIGHT = 96; // keep in sync with .lanes in styles.css
+/** Height of one lane in pixels. Must match the grid-auto-rows of .lanes in styles.css. */
+const LANE_HEIGHT = 96;
 
 @Component({
   selector: 'app-audio-editor',
-  imports: [EditorFrameComponent, FileMenuComponent],
-  template: `
-    <app-editor-frame #frame [doc]="doc">
-
-      <div tools class="topstack">
-        <div class="menubar">
-          <div class="menus">
-            <app-file-menu [doc]="doc" [menus]="menus" (library)="frame.libraryOpen.set(true)" />
-          </div>
-        </div>
-        <div class="row">
-          @if (!recording()) {
-            <button class="danger" (click)="startRecording()" title="Record a new track">● Record</button>
-          } @else {
-            <button (click)="stopRecording()">■ Stop recording</button>
-          }
-          <label class="btn">
-            Add file…
-            <input type="file" accept="audio/*" hidden (change)="onFile($event)" />
-          </label>
-          <select (change)="addFromLibrary($event)" title="Add a saved audio asset as a new track">
-            <option value="">Add from library…</option>
-            @for (a of library(); track a.id) {
-              <option [value]="a.id">{{ a.name }}</option>
-            }
-          </select>
-          <span class="sep"></span>
-          <button [class.on]="playing()" (click)="togglePlay()" title="Play / pause (Space)">
-            {{ playing() ? '❚❚ Pause' : '▶ Play' }}
-          </button>
-          <button (click)="stopAndRewind()" title="Stop and go to start">■</button>
-          <span class="time">{{ fmt(playhead()) }} / {{ fmt(timeline()) }}</span>
-          <span class="sep"></span>
-          <button (click)="undo()" [disabled]="!canUndo()" title="Undo (Ctrl+Z)">Undo</button>
-          <button (click)="redo()" [disabled]="!canRedo()" title="Redo (Ctrl+Shift+Z)">Redo</button>
-        </div>
-      </div>
-
-      <div class="audio-body">
-        <div class="lanes">
-          @for (t of tracks(); track t.id) {
-            <div class="lane-head" [class.sel]="t.id === selectedId()" (click)="selectedId.set(t.id)">
-              <div class="lane-row">
-                <input class="lane-name" [value]="t.name" (keydown)="$event.stopPropagation()"
-                       (input)="patch(t.id, { name: $any($event.target).value })" />
-                <button class="icon" title="Remove track" (click)="removeTrack(t.id)">✕</button>
-              </div>
-              <div class="lane-row">
-                <button [class.on]="t.muted" (click)="patch(t.id, { muted: !t.muted })" title="Mute">M</button>
-                <button [class.on]="t.solo" (click)="patch(t.id, { solo: !t.solo })" title="Solo">S</button>
-                <label title="Where this track starts on the timeline">Start
-                  <input type="number" step="0.05" min="0" [value]="t.offset"
-                         (change)="patch(t.id, { offset: nonNegative($any($event.target).value) })"
-                         (keydown)="$event.stopPropagation()" /> s
-                </label>
-              </div>
-              <label class="lane-row">Vol
-                <input type="range" min="-24" max="12" step="0.5" [value]="t.gainDb"
-                       (input)="patch(t.id, { gainDb: +$any($event.target).value })" />
-                {{ t.gainDb }} dB
-              </label>
-            </div>
-            <div class="lane-wave" [class.sel]="t.id === selectedId()">
-              <canvas #wave width="1400" [height]="laneHeight"></canvas>
-            </div>
-          }
-
-          @if (tracks().length === 0) {
-            <p class="muted lanes-empty">
-              No tracks yet. Record, add a file, or add a saved asset.
-            </p>
-          }
-
-          @if (tracks().length > 0) {
-            <div class="tl-overlay"
-                 (pointerdown)="tlDown($event)" (pointermove)="tlMove($event)" (pointerup)="tlUp($event)"
-                 (pointercancel)="tlUp($event)">
-              @if (sel(); as s) {
-                <div class="tl-sel" [style.left.%]="(s.a / timeline()) * 100"
-                     [style.width.%]="((s.b - s.a) / timeline()) * 100"></div>
-              }
-              <div class="tl-playhead" [style.left.%]="(playhead() / timeline()) * 100"></div>
-            </div>
-          }
-        </div>
-
-        <div class="fx">
-          <div class="row">
-            <strong>Edit selected track</strong>
-            <span class="muted">{{ selectionLabel() }}</span>
-          </div>
-          <div class="row">
-            <button (click)="trim()" title="Keep only the selection (T)">Trim to selection</button>
-            <button (click)="cut()" title="Remove the selection and close the gap (Delete)">Cut selection</button>
-            <button (click)="clearSelection()" [disabled]="!sel()">Deselect</button>
-          </div>
-          <div class="row">
-            <label>Pitch
-              <input type="range" min="-12" max="12" step="1" [value]="pitch()" (input)="pitch.set(+$any($event.target).value)" />
-              {{ pitch() > 0 ? '+' : '' }}{{ pitch() }} st
-            </label>
-            <label>Speed
-              <input type="range" min="50" max="200" step="1" [value]="speed()" (input)="speed.set(+$any($event.target).value)" />
-              {{ speed() }}%
-            </label>
-            <label>Loudness
-              <input type="range" min="-24" max="12" step="0.5" [value]="loudness()" (input)="loudness.set(+$any($event.target).value)" />
-              {{ loudness() > 0 ? '+' : '' }}{{ loudness() }} dB
-            </label>
-            <button class="primary" (click)="applyFx()">Apply</button>
-            <button (click)="normalizeTrack()" title="Make the loudest point -1 dB">Normalize</button>
-            <button class="ghost" (click)="resetFx()">Reset sliders</button>
-          </div>
-        </div>
-      </div>
-    </app-editor-frame>
-  `,
+  imports: [EditorFrameComponent, FileMenuComponent, MenuComponent, IconComponent, ShortcutHelpComponent],
+  templateUrl: './audio-editor.component.html',
+  styleUrl: './audio-editor.component.css',
 })
-export class AudioEditorComponent implements OnInit, OnDestroy , UnsavedWork{
+export class AudioEditorComponent implements OnInit, OnDestroy, UnsavedWork {
   private api = inject(AssetService);
   private waves = viewChildren<ElementRef<HTMLCanvasElement>>('wave');
 
   readonly laneHeight = LANE_HEIGHT;
-
   readonly menus = new MenuState();
-  library = signal<Asset[]>([]);
+  readonly shortcuts: Shortcut[] = [
+    { keys: 'Space', action: 'Play / pause' },
+    { keys: 'R', action: 'Record / stop recording' },
+    { keys: 'T', action: 'Trim to selection' },
+    { keys: 'Delete', action: 'Cut selection (closes the gap)' },
+    { keys: 'Esc', action: 'Deselect and close menus' },
+    { keys: 'Ctrl+Z / Ctrl+Shift+Z', action: 'Undo / redo' },
+    { keys: '?', action: 'Show or hide this help' },
+  ];
 
+  library = signal<Asset[]>([]);
   tracks = signal<Track[]>([]);
   selectedId = signal<number | null>(null);
   /** Selected time range on the timeline, in seconds. */
-  sel = signal<{ a: number; b: number } | null>(null);
+  selection = signal<{ start: number; end: number } | null>(null);
   playhead = signal(0);
   playing = signal(false);
   recording = signal(false);
+  showHelp = signal(false);
 
   pitch = signal(0);
   speed = signal(100);
   loudness = signal(0);
 
-  canUndo = signal(false);
-  canRedo = signal(false);
+  readonly history = new UndoHistory<Track[]>(50);
 
   timeline = computed(() => Math.max(1, timelineLength(this.tracks())));
   selectionLabel = computed(() => {
-    const s = this.sel();
+    const s = this.selection();
     return s
-      ? `Selection ${this.fmt(s.a)} – ${this.fmt(s.b)} (${(s.b - s.a).toFixed(2)} s)`
+      ? `Selection ${this.formatTime(s.start)} – ${this.formatTime(s.end)} (${(s.end - s.start).toFixed(2)} s)`
       : 'No selection: edits apply to the whole track';
   });
 
-  private history: Track[][] = [];
-  private future: Track[][] = [];
   private nextId = 0;
   private recordCount = 0;
-
-  private audioCtx?: AudioContext;
-  private buffers = new WeakMap<Clip, AudioBuffer>();
-  private sources: AudioBufferSourceNode[] = [];
-  private playFrom = 0;
-  private playTo = 0;
-  private playStartedAt = 0;
-  private raf = 0;
-  private recorder: MediaRecorder | null = null;
-  private recorded = Promise.resolve();
-  private dragFrom: number | null = null;
+  private recordingDone = Promise.resolve();
+  private dragStart: number | null = null;
   private dragMoved = false;
+
+  private player = new Player();
+  private recorder = new Recorder();
 
   constructor() {
     // Redraw the waveforms whenever tracks, canvases or the timeline length change.
@@ -204,40 +97,21 @@ export class AudioEditorComponent implements OnInit, OnDestroy , UnsavedWork{
   }
 
   ngOnDestroy() {
-    // Leaving mid-recording (and discarding it): just release the microphone.
-    const recorder = this.recorder;
-    if (recorder) {
-      recorder.onstop = () => recorder.stream.getTracks().forEach(t => t.stop());
-      recorder.stop();
-    }
+    // Leaving mid-recording throws the take away; only the microphone needs releasing.
+    this.recorder.discard();
     this.stop();
-    void this.audioCtx?.close();
-  }
-
-  private get ctx(): AudioContext {
-    return (this.audioCtx ??= new AudioContext());
+    this.player.close();
   }
 
   // --- adding tracks ---------------------------------------------------------
 
+  toggleRecording() {
+    return this.recorder.active ? this.stopRecording() : this.startRecording();
+  }
+
   async startRecording() {
     try {
-      const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
-      const mime = MediaRecorder.isTypeSupported('audio/webm;codecs=opus') ? 'audio/webm;codecs=opus' : 'audio/webm';
-      const recorder = new MediaRecorder(stream, { mimeType: mime });
-      const chunks: Blob[] = [];
-
-      let finished = () => {};
-      this.recorded = new Promise<void>(resolve => (finished = resolve));
-
-      recorder.ondataavailable = e => { if (e.data.size) chunks.push(e.data); };
-      recorder.onstop = async () => {
-        stream.getTracks().forEach(t => t.stop());
-        await this.addBlob(new Blob(chunks, { type: 'audio/webm' }), `Recording ${++this.recordCount}`);
-        finished();
-      };
-      recorder.start();
-      this.recorder = recorder;
+      await this.recorder.start();
       this.recording.set(true);
       this.doc.status.set('Recording…');
     } catch {
@@ -247,11 +121,10 @@ export class AudioEditorComponent implements OnInit, OnDestroy , UnsavedWork{
 
   /** Resolves once the recording has become a track. */
   stopRecording(): Promise<void> {
-    if (!this.recorder) return Promise.resolve();
-    this.recorder.stop();
-    this.recorder = null;
+    if (!this.recorder.active) return this.recordingDone;
     this.recording.set(false);
-    return this.recorded;
+    this.recordingDone = this.recorder.stop().then(blob => this.addBlob(blob, `Recording ${++this.recordCount}`));
+    return this.recordingDone;
   }
 
   async onFile(event: Event) {
@@ -261,11 +134,7 @@ export class AudioEditorComponent implements OnInit, OnDestroy , UnsavedWork{
     if (file) await this.addBlob(file, file.name.replace(/\.[^.]+$/, ''));
   }
 
-  async addFromLibrary(event: Event) {
-    const select = event.target as HTMLSelectElement;
-    const asset = this.library().find(a => a.id === select.value);
-    select.value = '';
-    if (!asset) return;
+  addFromLibrary(asset: Asset) {
     this.api.download(asset).subscribe({
       next: blob => void this.addBlob(blob, asset.name),
       error: async err => this.doc.status.set(`Could not add: ${await describeError(err)}`),
@@ -274,7 +143,7 @@ export class AudioEditorComponent implements OnInit, OnDestroy , UnsavedWork{
 
   private async addBlob(blob: Blob, name: string) {
     try {
-      const clip = await decodeClip(this.ctx, await blob.arrayBuffer());
+      const clip = await decodeClip(this.player.context, await blob.arrayBuffer());
       const track: Track = { id: ++this.nextId, name, clip, offset: 0, gainDb: 0, muted: false, solo: false };
       this.commit([...this.tracks(), track]);
       this.selectedId.set(track.id);
@@ -287,6 +156,11 @@ export class AudioEditorComponent implements OnInit, OnDestroy , UnsavedWork{
   removeTrack(id: number) {
     this.commit(this.tracks().filter(t => t.id !== id));
     if (this.selectedId() === id) this.selectedId.set(null);
+  }
+
+  removeSelected() {
+    const id = this.selectedId();
+    if (id !== null) this.removeTrack(id);
   }
 
   /** Changes mixer settings (name, volume, mute, solo, start). Not recorded in undo history. */
@@ -308,7 +182,7 @@ export class AudioEditorComponent implements OnInit, OnDestroy , UnsavedWork{
     // With several tracks the trimmed audio stays where it was; alone, it moves to the start.
     const offset = this.tracks().length > 1 ? track.offset + a : 0;
     this.replaceTrack(track.id, { clip, offset });
-    this.sel.set(null);
+    this.selection.set(null);
     this.doc.status.set(`Trimmed to ${duration(clip).toFixed(2)} s`);
   }
 
@@ -319,11 +193,11 @@ export class AudioEditorComponent implements OnInit, OnDestroy , UnsavedWork{
     const clip = removeRange(track.clip, a, b);
     if (frames(clip) === 0) this.removeTrack(track.id);
     else this.replaceTrack(track.id, { clip });
-    this.sel.set(null);
+    this.selection.set(null);
     this.doc.status.set(`Cut ${(b - a).toFixed(2)} s`);
   }
 
-  async applyFx() {
+  async applyEffectsToTrack() {
     const semitones = this.pitch();
     const tempo = this.speed() / 100;
     const gainDb = this.loudness();
@@ -339,8 +213,8 @@ export class AudioEditorComponent implements OnInit, OnDestroy , UnsavedWork{
     const { track, a, b } = ready;
     const clip = applyEffects(track.clip, a, b, { semitones, tempo, gainDb });
     this.replaceTrack(track.id, { clip });
-    if (tempo !== 1) this.sel.set(null); // the selected range no longer matches the audio
-    this.resetFx();
+    if (tempo !== 1) this.selection.set(null); // the selected range no longer matches the audio
+    this.resetEffects();
     this.doc.status.set('Applied');
   }
 
@@ -356,14 +230,14 @@ export class AudioEditorComponent implements OnInit, OnDestroy , UnsavedWork{
     this.doc.status.set('Normalized to -1 dB');
   }
 
-  resetFx() {
+  resetEffects() {
     this.pitch.set(0);
     this.speed.set(100);
     this.loudness.set(0);
   }
 
-  clearSelection() {
-    this.sel.set(null);
+  deselect() {
+    this.selection.set(null);
   }
 
   /**
@@ -377,14 +251,14 @@ export class AudioEditorComponent implements OnInit, OnDestroy , UnsavedWork{
       this.doc.status.set('Click a track first.');
       return null;
     }
-    const s = this.sel();
+    const s = this.selection();
     if (needSelection && !s) {
       this.doc.status.set('Drag on the waveform to select a region first.');
       return null;
     }
     const length = duration(track.clip);
-    const a = s ? Math.max(0, s.a - track.offset) : 0;
-    const b = s ? Math.min(length, s.b - track.offset) : length;
+    const a = s ? Math.max(0, s.start - track.offset) : 0;
+    const b = s ? Math.min(length, s.end - track.offset) : length;
     if (b - a < 0.001) {
       this.doc.status.set('The selection does not overlap this track.');
       return null;
@@ -399,37 +273,23 @@ export class AudioEditorComponent implements OnInit, OnDestroy , UnsavedWork{
   // --- undo / redo -----------------------------------------------------------
 
   private commit(next: Track[]) {
-    this.history.push(this.tracks());
-    if (this.history.length > 50) this.history.shift();
-    this.future = [];
+    this.history.record(this.tracks());
     this.tracks.set(next);
-    this.syncHistory();
   }
 
   undo() {
-    const previous = this.history.pop();
-    if (!previous) return;
-    this.future.push(this.tracks());
-    this.tracks.set(previous);
-    this.syncHistory();
+    const previous = this.history.undo(this.tracks());
+    if (previous) this.tracks.set(previous);
   }
 
   redo() {
-    const next = this.future.pop();
-    if (!next) return;
-    this.history.push(this.tracks());
-    this.tracks.set(next);
-    this.syncHistory();
-  }
-
-  private syncHistory() {
-    this.canUndo.set(this.history.length > 0);
-    this.canRedo.set(this.future.length > 0);
+    const next = this.history.redo(this.tracks());
+    if (next) this.tracks.set(next);
   }
 
   // --- timeline pointer: drag to select, click to move the playhead ----------
 
-  tlDown(e: PointerEvent) {
+  timelineDown(e: PointerEvent) {
     const el = e.currentTarget as HTMLElement;
     el.setPointerCapture(e.pointerId);
     const rect = el.getBoundingClientRect();
@@ -438,27 +298,29 @@ export class AudioEditorComponent implements OnInit, OnDestroy , UnsavedWork{
     const track = this.tracks()[lane];
     if (track) this.selectedId.set(track.id);
 
-    this.dragFrom = this.timeAt(e);
+    this.dragStart = this.timeAt(e);
     this.dragMoved = false;
   }
 
-  tlMove(e: PointerEvent) {
-    if (this.dragFrom === null) return;
+  timelineMove(e: PointerEvent) {
+    if (this.dragStart === null) return;
     const el = e.currentTarget as HTMLElement;
     const t = this.timeAt(e);
     const pxPerSecond = el.getBoundingClientRect().width / this.timeline();
-    if (Math.abs(t - this.dragFrom) * pxPerSecond > 3) this.dragMoved = true;
-    if (this.dragMoved) this.sel.set({ a: Math.min(this.dragFrom, t), b: Math.max(this.dragFrom, t) });
+    if (Math.abs(t - this.dragStart) * pxPerSecond > 3) this.dragMoved = true;
+    if (this.dragMoved) {
+      this.selection.set({ start: Math.min(this.dragStart, t), end: Math.max(this.dragStart, t) });
+    }
   }
 
-  tlUp(e: PointerEvent) {
-    if (this.dragFrom === null) return;
+  timelineUp(e: PointerEvent) {
+    if (this.dragStart === null) return;
     if (!this.dragMoved) {
-      this.sel.set(null);
+      this.selection.set(null);
       this.playhead.set(this.timeAt(e));
       if (this.playing()) void this.play();
     }
-    this.dragFrom = null;
+    this.dragStart = null;
   }
 
   private timeAt(e: PointerEvent): number {
@@ -476,7 +338,7 @@ export class AudioEditorComponent implements OnInit, OnDestroy , UnsavedWork{
 
   stopAndRewind() {
     this.stop();
-    this.playhead.set(this.sel()?.a ?? 0);
+    this.playhead.set(this.selection()?.start ?? 0);
   }
 
   async play() {
@@ -485,67 +347,28 @@ export class AudioEditorComponent implements OnInit, OnDestroy , UnsavedWork{
       this.doc.status.set('Nothing to play: add a track or unmute one.');
       return;
     }
-    this.stop();
-    const ctx = this.ctx;
-    await ctx.resume();
-
-    const s = this.sel();
+    const s = this.selection();
     const end = this.timeline();
-    const from = s ? s.a : this.playhead() >= end - 0.01 ? 0 : this.playhead();
-    const to = s ? s.b : end;
-    const startAt = ctx.currentTime + 0.05;
-
-    for (const t of tracks) {
-      const node = ctx.createBufferSource();
-      node.buffer = this.bufferFor(t.clip);
-      const gain = ctx.createGain();
-      gain.gain.value = dbToGain(t.gainDb);
-      node.connect(gain).connect(ctx.destination);
-
-      const wait = t.offset - from; // seconds from "now" until this track begins
-      if (wait >= 0) node.start(startAt + wait);
-      else if (-wait < duration(t.clip)) node.start(startAt, -wait);
-      else continue; // this track has already ended before `from`
-      node.stop(startAt + (to - from));
-      this.sources.push(node);
-    }
-
-    this.playFrom = from;
-    this.playTo = to;
-    this.playStartedAt = startAt;
+    const from = s ? s.start : this.playhead() >= end - 0.01 ? 0 : this.playhead();
+    const to = s ? s.end : end;
+    await this.player.play(
+      tracks,
+      from,
+      to,
+      time => this.playhead.set(time),
+      time => this.finishPlayback(time),
+    );
     this.playing.set(true);
-    this.raf = requestAnimationFrame(this.tick);
   }
 
   stop() {
-    cancelAnimationFrame(this.raf);
-    for (const s of this.sources) {
-      try { s.stop(); } catch { /* already stopped */ }
-    }
-    this.sources = [];
+    this.player.stop();
     this.playing.set(false);
   }
 
-  private tick = () => {
-    if (!this.playing()) return;
-    const t = this.playFrom + (this.ctx.currentTime - this.playStartedAt);
-    if (t >= this.playTo) {
-      this.stop();
-      this.playhead.set(this.playTo);
-      return;
-    }
-    this.playhead.set(Math.max(this.playFrom, t));
-    this.raf = requestAnimationFrame(this.tick);
-  };
-
-  private bufferFor(clip: Clip): AudioBuffer {
-    let buffer = this.buffers.get(clip);
-    if (!buffer) {
-      buffer = this.ctx.createBuffer(clip.channels.length, frames(clip), clip.sampleRate);
-      clip.channels.forEach((ch, i) => buffer!.getChannelData(i).set(ch));
-      this.buffers.set(clip, buffer);
-    }
-    return buffer;
+  private finishPlayback(time: number) {
+    this.playing.set(false);
+    this.playhead.set(time);
   }
 
   // --- drawing ---------------------------------------------------------------
@@ -567,7 +390,7 @@ export class AudioEditorComponent implements OnInit, OnDestroy , UnsavedWork{
     }
   }
 
-  fmt(seconds: number): string {
+  formatTime(seconds: number): string {
     const m = Math.floor(seconds / 60);
     const s = seconds - m * 60;
     return `${m}:${s.toFixed(2).padStart(5, '0')}`;
@@ -578,16 +401,21 @@ export class AudioEditorComponent implements OnInit, OnDestroy , UnsavedWork{
   @HostListener('document:keydown', ['$event'])
   onKey(e: KeyboardEvent) {
     if (isTyping(e.target)) return;
-    const k = e.key.toLowerCase();
+    const key = e.key.toLowerCase();
     if (e.ctrlKey || e.metaKey) {
-      if (k === 'z') { e.preventDefault(); if (e.shiftKey) this.redo(); else this.undo(); }
-      else if (k === 'y') { e.preventDefault(); this.redo(); }
+      if (key === 'z') { e.preventDefault(); if (e.shiftKey) this.redo(); else this.undo(); }
+      else if (key === 'y') { e.preventDefault(); this.redo(); }
       return;
     }
-    if (k === ' ') { e.preventDefault(); void this.togglePlay(); }
-    else if (k === 'delete' || k === 'backspace') { e.preventDefault(); this.cut(); }
-    else if (k === 't') this.trim();
-    else if (k === 'escape') this.clearSelection();
+    switch (key) {
+      case ' ': e.preventDefault(); void this.togglePlay(); break;
+      case 'r': void this.toggleRecording(); break;
+      case 't': this.trim(); break;
+      case 'delete':
+      case 'backspace': e.preventDefault(); this.cut(); break;
+      case 'escape': this.menus.close(); this.deselect(); break;
+      case '?': this.showHelp.set(!this.showHelp()); break;
+    }
   }
 
   // --- load / save -----------------------------------------------------------
@@ -659,27 +487,23 @@ export class AudioEditorComponent implements OnInit, OnDestroy , UnsavedWork{
 
   private async openAsSingleTrack(blob: Blob, asset: Asset) {
     this.stop();
-    const clip = await decodeClip(this.ctx, await blob.arrayBuffer());
+    const clip = await decodeClip(this.player.context, await blob.arrayBuffer());
     const track: Track = {
       id: ++this.nextId, name: asset.name, clip, offset: 0, gainDb: 0, muted: false, solo: false,
     };
-    this.history = [];
-    this.future = [];
+    this.history.clear();
     this.tracks.set([track]);
     this.selectedId.set(track.id);
-    this.sel.set(null);
+    this.selection.set(null);
     this.playhead.set(0);
-    this.syncHistory();
   }
 
   private clearProject() {
     this.stop();
-    this.history = [];
-    this.future = [];
+    this.history.clear();
     this.tracks.set([]);
     this.selectedId.set(null);
-    this.sel.set(null);
+    this.selection.set(null);
     this.playhead.set(0);
-    this.syncHistory();
   }
 }

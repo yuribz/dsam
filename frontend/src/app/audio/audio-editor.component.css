@@ -1,0 +1,2 @@
+/* The transport buttons sit in the ribbon's left slot, before the Effects panel. */
+.ribbon .transport { display: flex; gap: 4px; }

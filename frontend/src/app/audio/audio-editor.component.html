@@ -1,0 +1,143 @@
+<app-editor-frame #frame [doc]="doc">
+
+  <div tools class="topstack">
+    <div class="menubar">
+      <div class="menus">
+        <app-file-menu [doc]="doc" [menus]="menus" (library)="frame.libraryOpen.set(true)" />
+
+        <app-menu label="Edit" [menus]="menus">
+          <button class="menu-item" [disabled]="!history.canUndo()" (click)="undo()">Undo <kbd>Ctrl+Z</kbd></button>
+          <button class="menu-item" [disabled]="!history.canRedo()" (click)="redo()">Redo <kbd>Ctrl+Shift+Z</kbd></button>
+          <div class="menu-sep"></div>
+          <button class="menu-item" (click)="trim()">Trim to selection <kbd>T</kbd></button>
+          <button class="menu-item" (click)="cut()">Cut selection <kbd>Del</kbd></button>
+          <button class="menu-item" [disabled]="!selection()" (click)="deselect()">Deselect <kbd>Esc</kbd></button>
+          <div class="menu-sep"></div>
+          <button class="menu-item" (click)="normalizeTrack()">Normalize</button>
+        </app-menu>
+
+        <app-menu label="Track" [menus]="menus">
+          <button class="menu-item" (click)="toggleRecording()">{{ recording() ? 'Stop recording' : 'Record' }} <kbd>R</kbd></button>
+          <label class="menu-item">Add file…
+            <input type="file" accept="audio/*" hidden (change)="onFile($event); menus.close()" />
+          </label>
+          <div class="menu-sep"></div>
+          @for (a of library(); track a.id) {
+            <button class="menu-item" (click)="addFromLibrary(a)">Add “{{ a.name }}”</button>
+          } @empty {
+            <button class="menu-item" disabled>No saved audio</button>
+          }
+          <div class="menu-sep"></div>
+          <button class="menu-item" [disabled]="selectedId() === null" (click)="removeSelected()">Remove selected track</button>
+        </app-menu>
+
+        <app-menu label="Settings" [menus]="menus">
+          <button class="menu-item" (click)="showHelp.set(!showHelp())">Keyboard shortcuts <kbd>?</kbd></button>
+        </app-menu>
+      </div>
+      <span class="grow"></span>
+      <span class="time">{{ formatTime(playhead()) }} / {{ formatTime(timeline()) }}</span>
+      <button class="icon-btn" (click)="undo()" [disabled]="!history.canUndo()" title="Undo (Ctrl+Z)" aria-label="Undo">
+        <app-icon name="undo" />
+      </button>
+      <button class="icon-btn" (click)="redo()" [disabled]="!history.canRedo()" title="Redo (Ctrl+Shift+Z)" aria-label="Redo">
+        <app-icon name="redo" />
+      </button>
+    </div>
+
+    <div class="ribbon">
+      <div class="transport">
+        <button class="icon-btn" [class.danger]="recording()" (click)="toggleRecording()"
+                title="Record (R)" aria-label="Record">
+          <app-icon name="record" />
+        </button>
+        <button class="icon-btn" [class.on]="playing()" (click)="togglePlay()"
+                title="Play / pause (Space)" [attr.aria-label]="playing() ? 'Pause' : 'Play'">
+          <app-icon [name]="playing() ? 'pause' : 'play'" />
+        </button>
+        <button class="icon-btn" (click)="stopAndRewind()" title="Stop and go to start" aria-label="Stop">
+          <app-icon name="stop" />
+        </button>
+      </div>
+
+      <div class="props" aria-label="Effects">
+        <span class="props-title">Effects</span>
+        <span class="muted">{{ selectionLabel() }}</span>
+
+        <label class="opts-row">Pitch
+          <input type="range" min="-12" max="12" step="1" [value]="pitch()" (input)="pitch.set(+$any($event.target).value)" />
+          <span class="val">{{ pitch() > 0 ? '+' : '' }}{{ pitch() }} st</span>
+        </label>
+        <label class="opts-row">Speed
+          <input type="range" min="50" max="200" step="1" [value]="speed()" (input)="speed.set(+$any($event.target).value)" />
+          <span class="val">{{ speed() }}%</span>
+        </label>
+        <label class="opts-row">Loudness
+          <input type="range" min="-24" max="12" step="0.5" [value]="loudness()" (input)="loudness.set(+$any($event.target).value)" />
+          <span class="val">{{ loudness() > 0 ? '+' : '' }}{{ loudness() }} dB</span>
+        </label>
+
+        <div class="opts-group">
+          <button class="primary" (click)="applyEffectsToTrack()">Apply</button>
+          <button (click)="normalizeTrack()" title="Make the loudest point -1 dB">Normalize</button>
+          <button (click)="resetEffects()">Reset</button>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <div class="fill ws">
+    <div class="audio-body">
+      <div class="lanes">
+        @for (t of tracks(); track t.id) {
+          <div class="lane-head" [class.sel]="t.id === selectedId()" (click)="selectedId.set(t.id)">
+            <div class="lane-row">
+              <input class="lane-name" [value]="t.name" (keydown)="$event.stopPropagation()"
+                     (input)="patch(t.id, { name: $any($event.target).value })" />
+              <button class="icon" title="Remove track" (click)="removeTrack(t.id)">✕</button>
+            </div>
+            <div class="lane-row">
+              <button [class.on]="t.muted" (click)="patch(t.id, { muted: !t.muted })" title="Mute">M</button>
+              <button [class.on]="t.solo" (click)="patch(t.id, { solo: !t.solo })" title="Solo">S</button>
+              <label title="Where this track starts on the timeline">Start
+                <input type="number" step="0.05" min="0" [value]="t.offset"
+                       (change)="patch(t.id, { offset: nonNegative($any($event.target).value) })"
+                       (keydown)="$event.stopPropagation()" /> s
+              </label>
+            </div>
+            <label class="lane-row">Vol
+              <input type="range" min="-24" max="12" step="0.5" [value]="t.gainDb"
+                     (input)="patch(t.id, { gainDb: +$any($event.target).value })" />
+              {{ t.gainDb }} dB
+            </label>
+          </div>
+          <div class="lane-wave" [class.sel]="t.id === selectedId()">
+            <canvas #wave width="1400" [height]="laneHeight"></canvas>
+          </div>
+        }
+
+        @if (tracks().length === 0) {
+          <p class="muted lanes-empty">
+            No tracks yet. Record, add a file, or add a saved asset.
+          </p>
+        }
+
+        @if (tracks().length > 0) {
+          <div class="tl-overlay"
+               (pointerdown)="timelineDown($event)" (pointermove)="timelineMove($event)" (pointerup)="timelineUp($event)"
+               (pointercancel)="timelineUp($event)">
+            @if (selection(); as s) {
+              <div class="tl-sel" [style.left.%]="(s.start / timeline()) * 100"
+                   [style.width.%]="((s.end - s.start) / timeline()) * 100"></div>
+            }
+            <div class="tl-playhead" [style.left.%]="(playhead() / timeline()) * 100"></div>
+          </div>
+        }
+      </div>
+    </div>
+
+    @if (showHelp()) {
+      <app-shortcut-help [shortcuts]="shortcuts" />
+    }
+  </div>
+</app-editor-frame>
