@@ -1,115 +1,37 @@
 import {
-  AfterViewInit, Component, ElementRef, HostListener, NgZone, OnDestroy, inject, signal, viewChild,
+  AfterViewInit, Component, ElementRef, HostListener, NgZone, OnDestroy, computed, inject, signal, viewChild,
 } from '@angular/core';
 import { firstValueFrom } from 'rxjs';
 import { AssetService } from '../core/asset.service';
 import { EditorDocument } from '../core/editor-document';
-import { ExportFormat } from '../core/export-formats';
-import { isTyping } from '../core/keyboard';
+import { hasCommandKey, isTyping, toolForKey } from '../core/keyboard';
 import { MenuState } from '../core/menu-state';
 import { UnsavedWork } from '../core/unsaved';
+import { ColorBarComponent } from '../shared/color-bar.component';
 import { EditorFrameComponent } from '../shared/editor-frame.component';
 import { FileMenuComponent } from '../shared/file-menu.component';
+import { MenuComponent } from '../shared/menu.component';
+import { ShortcutHelpComponent } from '../shared/shortcut-help.component';
+import { ToolboxComponent } from '../shared/toolbox.component';
 import { Mode, ModelScene, Primitive, SelectionInfo, TransformGroup } from './model-scene';
-
-/** Formats the editor can write. glb/gltf are made in the browser; the rest by the server. */
-const EXPORTS: ExportFormat[] = [
-  { id: 'glb', label: 'GLB', server: false },
-  { id: 'gltf', label: 'glTF', server: false },
-  { id: 'fbx', label: 'FBX', server: true },
-  { id: 'obj', label: 'OBJ', server: true },
-  { id: 'stl', label: 'STL', server: true },
-  { id: 'ply', label: 'PLY', server: true },
-  { id: 'dae', label: 'Collada', server: true },
-];
+import { EXPORTS, MODEL_SHORTCUTS, tools } from './model-tools';
 
 @Component({
   selector: 'app-model-editor',
-  imports: [EditorFrameComponent, FileMenuComponent],
-  template: `
-    <app-editor-frame #frame [doc]="doc">
-
-      <div tools class="topstack">
-        <div class="menubar">
-          <div class="menus">
-            <app-file-menu [doc]="doc" [menus]="menus" (library)="frame.libraryOpen.set(true)" />
-          </div>
-        </div>
-        <div class="row">
-          <button (click)="add('box')">+ Cube</button>
-          <button (click)="add('sphere')">+ Sphere</button>
-          <button (click)="add('cylinder')">+ Cylinder</button>
-          <button (click)="add('cone')">+ Cone</button>
-          <button (click)="add('torus')">+ Torus</button>
-          <span class="sep"></span>
-          <button [class.on]="mode() === 'translate'" (click)="setMode('translate')" title="W">Move</button>
-          <button [class.on]="mode() === 'rotate'" (click)="setMode('rotate')" title="E">Rotate</button>
-          <button [class.on]="mode() === 'scale'" (click)="setMode('scale')" title="R">Scale</button>
-          <span class="sep"></span>
-          <label>Color
-            <input type="color" [value]="color()" (input)="setColor($any($event.target).value)" />
-          </label>
-          <button (click)="scene.copy()" [disabled]="!info() || info()!.kind === 'light'" title="Ctrl+C">Copy</button>
-          <button (click)="scene.paste()" title="Ctrl+V">Paste</button>
-          <button (click)="scene.duplicate()" [disabled]="!info() || info()!.kind === 'light'" title="Ctrl+D">Duplicate</button>
-          <button class="danger" (click)="scene.deleteSelected()" [disabled]="!info()" title="Delete">Delete</button>
-        </div>
-      </div>
-
-      <div class="fill">
-        <div #host class="viewport"></div>
-
-        <aside class="side">
-          <section>
-            <h4>Lights <span class="muted">preview only</span></h4>
-            <label><input type="checkbox" [checked]="ambient()" (change)="setAmbient($any($event.target).checked)" /> Ambient light</label>
-            <label><input type="checkbox" [checked]="sun()" (change)="setSun($any($event.target).checked)" /> Sun</label>
-            <label><input type="checkbox" [checked]="shadows()" (change)="setShadows($any($event.target).checked)" /> Shadows</label>
-            <button (click)="addLight()">+ Point light</button>
-          </section>
-
-          <section>
-            @if (info(); as i) {
-              <h4>{{ i.kind === 'light' ? 'Light' : 'Object' }}</h4>
-              <input class="name-input" [value]="i.name" (change)="scene.setName($any($event.target).value)" />
-
-              @for (g of groups; track g.id) {
-                <div class="vec3">
-                  <span class="vec-label">{{ g.label }}</span>
-                  @for (axis of axes; track axis) {
-                    <input type="number" [step]="g.step" [value]="i[g.id][axis]"
-                           [title]="'XYZ'[axis]"
-                           (change)="setTransform(g.id, axis, $any($event.target).value)" />
-                  }
-                </div>
-              }
-              <label class="small"><input type="checkbox" [checked]="uniform()" (change)="uniform.set($any($event.target).checked)" /> Keep scale proportional</label>
-
-              @if (i.intensity !== null) {
-                <label class="small">Intensity
-                  <input type="range" min="0" max="200" step="1" [value]="i.intensity"
-                         (input)="scene.setIntensity(+$any($event.target).value)" />
-                  {{ i.intensity }}
-                </label>
-              }
-            } @else {
-              <h4>Properties</h4>
-              <p class="muted">Click an object or light to edit it.</p>
-            }
-          </section>
-        </aside>
-      </div>
-    </app-editor-frame>
-  `,
+  imports: [
+    EditorFrameComponent, FileMenuComponent, MenuComponent, ColorBarComponent, ToolboxComponent, ShortcutHelpComponent,
+  ],
+  templateUrl: './model-editor.component.html',
+  styleUrl: './model-editor.component.css',
 })
 export class ModelEditorComponent implements AfterViewInit, OnDestroy, UnsavedWork {
   private api = inject(AssetService);
   private hostRef = viewChild.required<ElementRef<HTMLDivElement>>('host');
 
-  /** Public so the template can call copy / paste / duplicate / delete directly. */
-  readonly scene = new ModelScene(inject(NgZone));
+  // --- static tables -------------------------------------------------------
 
-  readonly menus = new MenuState();
+  readonly tools = tools;
+  readonly shortcuts = MODEL_SHORTCUTS;
   readonly axes = [0, 1, 2] as const;
   readonly groups: { id: TransformGroup; label: string; step: number }[] = [
     { id: 'position', label: 'Position', step: 0.1 },
@@ -117,15 +39,30 @@ export class ModelEditorComponent implements AfterViewInit, OnDestroy, UnsavedWo
     { id: 'scale', label: 'Scale', step: 0.1 },
   ];
 
+  // --- state ---------------------------------------------------------------
+
+  /** Public so the template can call copy / paste / duplicate / delete directly. */
+  readonly scene = new ModelScene(inject(NgZone));
+  readonly menus = new MenuState();
 
   mode = signal<Mode>('translate');
+  readonly toolLabel = computed(() => this.tools.find(t => t.id === this.mode())?.label ?? '');
   color = signal('#3b6cf6');
   info = signal<SelectionInfo | null>(null);
+  /** Scale keeps the object's proportions when on. Only shown while the Scale tool is active. */
   uniform = signal(true);
+  showHelp = signal(false);
 
+  /** Copy and Duplicate need a selected object; a light can't be copied. */
+  readonly canCopy = computed(() => this.info()?.kind === 'object');
+  readonly canDelete = computed(() => this.info() !== null);
+
+  /** Preview lights live only in the view, so they are not saved with the model. */
   ambient = signal(true);
   sun = signal(true);
   shadows = signal(false);
+
+  // --- lifecycle -----------------------------------------------------------
 
   ngAfterViewInit() {
     this.scene.onSelectionChange = info => {
@@ -164,6 +101,8 @@ export class ModelEditorComponent implements AfterViewInit, OnDestroy, UnsavedWo
     this.scene.setTransform(group, axis, Number(value), group === 'scale' && this.uniform());
   }
 
+  // --- view (preview lights) -------------------------------------------------
+
   setAmbient(on: boolean) {
     this.ambient.set(on);
     this.scene.setAmbient(on);
@@ -179,20 +118,25 @@ export class ModelEditorComponent implements AfterViewInit, OnDestroy, UnsavedWo
     this.scene.setShadows(on);
   }
 
+  // --- keyboard ------------------------------------------------------------
+
   @HostListener('document:keydown', ['$event'])
   onKey(e: KeyboardEvent) {
     if (isTyping(e.target)) return;
-    const k = e.key.toLowerCase();
+    const key = e.key.toLowerCase();
 
-    if (e.ctrlKey || e.metaKey) {
-      if (k === 'c') this.scene.copy();
-      else if (k === 'v') this.scene.paste();
-      else if (k === 'd') { e.preventDefault(); this.scene.duplicate(); }
+    if (hasCommandKey(e)) {
+      if (key === 'c') this.scene.copy();
+      else if (key === 'v') this.scene.paste();
+      else if (key === 'd') { e.preventDefault(); this.scene.duplicate(); }
       return;
     }
-    const modes: Record<string, Mode> = { w: 'translate', e: 'rotate', r: 'scale' };
-    if (modes[k]) this.setMode(modes[k]);
-    else if (k === 'delete' || k === 'backspace') this.scene.deleteSelected();
+
+    const tool = toolForKey(this.tools, key);
+    if (tool) this.setMode(tool.id);
+    else if (key === 'delete' || key === 'backspace') this.scene.deleteSelected();
+    else if (key === 'escape') this.menus.close();
+    else if (key === '?') this.showHelp.set(!this.showHelp());
   }
 
   // --- file: open, save, export ----------------------------------------------

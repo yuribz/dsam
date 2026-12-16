@@ -1,0 +1,108 @@
+<app-editor-frame #frame [doc]="doc">
+
+  <div tools class="topstack">
+    <div class="menubar">
+      <div class="menus">
+        <app-file-menu [doc]="doc" [menus]="menus" (library)="frame.libraryOpen.set(true)" />
+
+        <app-menu label="Add" [menus]="menus">
+          <button class="menu-item" (click)="add('box')">Cube</button>
+          <button class="menu-item" (click)="add('sphere')">Sphere</button>
+          <button class="menu-item" (click)="add('cylinder')">Cylinder</button>
+          <button class="menu-item" (click)="add('cone')">Cone</button>
+          <button class="menu-item" (click)="add('torus')">Torus</button>
+          <div class="menu-sep"></div>
+          <button class="menu-item" (click)="addLight()">Point light</button>
+        </app-menu>
+
+        <app-menu label="Edit" [menus]="menus">
+          <button class="menu-item" [disabled]="!canCopy()" (click)="scene.copy()">Copy <kbd>Ctrl+C</kbd></button>
+          <button class="menu-item" (click)="scene.paste()">Paste <kbd>Ctrl+V</kbd></button>
+          <button class="menu-item" [disabled]="!canCopy()" (click)="scene.duplicate()">Duplicate <kbd>Ctrl+D</kbd></button>
+          <button class="menu-item" [disabled]="!canDelete()" (click)="scene.deleteSelected()">Delete <kbd>Del</kbd></button>
+        </app-menu>
+
+        <app-menu label="View" [menus]="menus">
+          <label class="menu-item"><span>Ambient light</span>
+            <input type="checkbox" [checked]="ambient()" (change)="setAmbient($any($event.target).checked)" />
+          </label>
+          <label class="menu-item"><span>Sun</span>
+            <input type="checkbox" [checked]="sun()" (change)="setSun($any($event.target).checked)" />
+          </label>
+          <label class="menu-item"><span>Shadows</span>
+            <input type="checkbox" [checked]="shadows()" (change)="setShadows($any($event.target).checked)" />
+          </label>
+        </app-menu>
+
+        <app-menu label="Settings" [menus]="menus">
+          <button class="menu-item" (click)="showHelp.set(!showHelp())">Keyboard shortcuts <kbd>?</kbd></button>
+        </app-menu>
+      </div>
+      <span class="grow"></span>
+      <span class="muted">{{ scene.objectCount }} {{ scene.objectCount === 1 ? 'object' : 'objects' }}</span>
+    </div>
+
+    <div class="ribbon">
+      <app-color-bar [single]="true" [primary]="color()" (primaryChange)="setColor($event)" />
+      <div class="props" aria-label="Tool properties">
+        <span class="props-title">{{ toolLabel() }}</span>
+
+        @if (mode() === 'scale') {
+          <label class="opts-row">
+            <input type="checkbox" [checked]="uniform()" (change)="uniform.set($any($event.target).checked)" />
+            Keep scale proportional
+          </label>
+        }
+
+        <div class="opts-group">
+          <button [disabled]="!canCopy()" (click)="scene.copy()" title="Ctrl+C">Copy</button>
+          <button [disabled]="!canCopy()" (click)="scene.duplicate()" title="Ctrl+D">Duplicate</button>
+          <button class="danger" [disabled]="!canDelete()" (click)="scene.deleteSelected()" title="Delete">Delete</button>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <div class="fill ws">
+    <app-toolbox [tools]="tools" [active]="mode()" (pick)="setMode($event)" />
+
+    <div class="stage3d">
+      <div #host class="viewport"></div>
+
+      <aside class="side">
+        <section>
+          @if (info(); as i) {
+            <h4>{{ i.kind === 'light' ? 'Light' : 'Object' }}</h4>
+            <input class="name-input" [value]="i.name" (change)="scene.setName($any($event.target).value)" />
+
+            @for (g of groups; track g.id) {
+              <div class="vec3">
+                <span class="vec-label">{{ g.label }}</span>
+                @for (axis of axes; track axis) {
+                  <input type="number" [step]="g.step" [value]="i[g.id][axis]"
+                         [title]="'XYZ'[axis]"
+                         (change)="setTransform(g.id, axis, $any($event.target).value)" />
+                }
+              </div>
+            }
+
+            @if (i.intensity !== null) {
+              <label class="small">Intensity
+                <input type="range" min="0" max="200" step="1" [value]="i.intensity"
+                       (input)="scene.setIntensity(+$any($event.target).value)" />
+                {{ i.intensity }}
+              </label>
+            }
+          } @else {
+            <h4>Properties</h4>
+            <p class="muted">Click an object or light to edit it.</p>
+          }
+        </section>
+      </aside>
+
+      @if (showHelp()) {
+        <app-shortcut-help [shortcuts]="shortcuts" />
+      }
+    </div>
+  </div>
+</app-editor-frame>

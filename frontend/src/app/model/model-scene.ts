@@ -147,7 +147,12 @@ export class ModelScene {
   // ---------------------------------------------------------------------------
 
   get isEmpty() {
-    return this.content.children.length === 0;
+    return this.objectCount === 0;
+  }
+
+  /** Top-level objects in the model. Lights are not counted: they are only a preview. */
+  get objectCount() {
+    return this.content.children.length;
   }
 
   addPrimitive(kind: Primitive, color: string) {
@@ -415,6 +420,7 @@ export class ModelScene {
     this.clearContent();
     this.content.add(gltf.scene);
     this.applyShadows();
+    this.emit(); // so the menu bar's object count is refreshed
   }
 
   async exportGlb(): Promise<ArrayBuffer> {

@@ -1,0 +1,3 @@
+/* The 3D view and its properties panel share the space to the right of the toolbox.
+   It is the positioned parent, so the viewport and the panel sit inside it. */
+.stage3d { position: relative; flex: 1; min-width: 0; }
