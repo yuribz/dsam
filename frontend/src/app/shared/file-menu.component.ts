@@ -23,27 +23,8 @@ export const IMAGE_EXPORTS: ExportFormat[] = [
 @Component({
   selector: 'app-file-menu',
   host: { class: 'menu-wrap' },
-  template: `
-    <button [class.on]="open()" [attr.aria-expanded]="open()" (click)="open.set(!open())">File</button>
-    @if (open()) {
-      <div class="menu-backdrop" (click)="open.set(false)"></div>
-      <div class="menu-pop" role="menu">
-        <button class="menu-item" (click)="pick(); newDoc.emit()">{{ newLabel() }}</button>
-        <ng-content select="[openItem]" />
-        <button class="menu-item" (click)="pick(); library.emit()">Open from library…</button>
-        <div class="menu-sep"></div>
-        <button class="menu-item" (click)="pick(); save.emit()">Save</button>
-        <button class="menu-item" (click)="pick(); saveAs.emit()">Save as…</button>
-        <div class="menu-sep"></div>
-        <ng-content select="[exportOption]" />
-        @for (f of formats(); track f.id) {
-          <button class="menu-item" [disabled]="isDisabled(f)" (click)="pick(); exportAs.emit(f.id)">
-            Export as {{ f.label }}{{ isUnavailable(f) ? ' (server unavailable)' : '' }}
-          </button>
-        }
-      </div>
-    }
-  `,
+  templateUrl: './file-menu.component.html',
+  styleUrl: './file-menu.component.css',
 })
 export class FileMenuComponent {
   formats = input.required<ExportFormat[]>();

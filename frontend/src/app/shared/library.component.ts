@@ -5,26 +5,8 @@ import { askChoice } from '../core/dialog';
 /** Lists saved assets of one kind. Reloads whenever `reloadToken` changes. */
 @Component({
   selector: 'app-library',
-  template: `
-    <aside class="library" (mouseleave) = "closed.emit()">
-      <div class="library-head">
-        <h3>{{ kind() }} library</h3>
-        <button class="icon" title="Close" aria-label="Close library" (click)="closed.emit()">✕</button>
-      </div>
-      @if (assets().length === 0) {
-        <p class="muted">Nothing saved yet.</p>
-      }
-      <ul>        
-        @for (a of assets(); track a.id) {
-          <li [class.active]="a.id === selectedId()">
-            <button class="link" [title]="a.name" (click)="open.emit(a)">{{ a.name }}</button>
-            <button class="icon" title="Delete" (click)="remove(a)">✕</button>
-            <small>{{ formatSize(a.size) }} · {{ a.extension }}</small>
-          </li>
-        }
-      </ul>
-    </aside>
-  `,
+  templateUrl: './library.component.html',
+  styleUrl: './library.component.css',
 })
 export class LibraryComponent {
   private api = inject(AssetService);

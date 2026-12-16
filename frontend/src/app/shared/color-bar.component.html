@@ -1,0 +1,48 @@
+<div class="colorbar" role="group" aria-label="Colors">
+  <button class="cb-slot" [class.active]="active() === 'primary'" [attr.aria-pressed]="active() === 'primary'"
+          (click)="active.set('primary')">
+    <span class="cb-color" [style.background]="primary()"></span>{{ primaryLabel() }}
+  </button>
+  <button class="cb-slot" [class.active]="active() === 'secondary'" [attr.aria-pressed]="active() === 'secondary'"
+          (click)="active.set('secondary')">
+    <span class="cb-color" [style.background]="secondary()"></span>{{ secondaryLabel() }}
+  </button>
+  <button class="cb-swap" title="Swap colors (X)" aria-label="Swap colors" (click)="swap()">⇄</button>
+
+  <div class="cb-palette">
+    @for (c of palette; track c) {
+      <button class="cb-chip" [style.background]="c" [title]="c" [attr.aria-label]="c"
+              (click)="pick(c)" (contextmenu)="pickSecondary($event, c)"></button>
+    }
+    @for (c of customSlots(); track $index) {
+      <button class="cb-chip" [style.background]="c" [title]="c ?? 'Empty custom color'" [attr.aria-label]="c ?? 'Empty'"
+              [disabled]="!c" (click)="pick(c!)" (contextmenu)="pickSecondary($event, c)"></button>
+    }
+  </div>
+
+  <button class="cb-edit" (click)="openEditor()"><span class="cb-wheel"></span>Edit colors</button>
+</div>
+
+<!-- Keys and pastes stop here, so editor shortcuts don't act on the page behind the pop-up. -->
+<dialog #editor class="popup cp" aria-label="Edit colors"
+        (keydown)="$event.stopPropagation()" (paste)="$event.stopPropagation()">
+  <form method="dialog" (submit)="accept()">
+    <h2>Edit colors</h2>
+    <div class="cp-sv" [style.background]="svBackground()"
+         (pointerdown)="svDown($event)" (pointermove)="svMove($event)" (pointerup)="release()">
+      <div class="cp-knob" [style.left.%]="s() * 100" [style.top.%]="(1 - v()) * 100"></div>
+    </div>
+    <div class="cp-hue" (pointerdown)="hueDown($event)" (pointermove)="hueMove($event)" (pointerup)="release()">
+      <div class="cp-hue-knob" [style.left.%]="(h() / 360) * 100"></div>
+    </div>
+    <div class="cp-value">
+      <span class="cb-color" [style.background]="draft()"></span>
+      <input class="cp-hex" maxlength="7" spellcheck="false" aria-label="Hex code" [value]="draft()"
+             (change)="onHex($any($event.target).value)" />
+    </div>
+    <div class="popup-buttons">
+      <button type="button" (click)="editor.close()">Cancel</button>
+      <button type="submit" class="primary">OK</button>
+    </div>
+  </form>
+</dialog>

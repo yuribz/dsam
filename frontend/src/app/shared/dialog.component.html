@@ -1,0 +1,22 @@
+@for (d of requests(); track d.id) {
+  <!-- Keys and pastes stop here, so editor shortcuts don't act on the page behind the pop-up. -->
+  <dialog #box class="popup" [attr.aria-label]="d.title"
+          (keydown)="$event.stopPropagation()" (paste)="$event.stopPropagation()"
+          (cancel)="$event.preventDefault(); d.close(null)">
+    <form (submit)="$event.preventDefault(); submit(d, field.value)">
+      <h2>{{ d.title }}</h2>
+      @if (d.message) {
+        <p>{{ d.message }}</p>
+      }
+      <input #field class="name-input" [hidden]="d.input === undefined" [value]="d.input ?? ''"
+             [attr.autofocus]="d.input === undefined ? null : ''" placeholder="Untitled" aria-label="Name" />
+      <div class="popup-buttons">
+        @for (b of d.buttons; track b.id) {
+          <button [type]="d.input !== undefined && b.id === 'ok' ? 'submit' : 'button'"
+                  [class]="b.style ?? ''" [attr.autofocus]="d.input === undefined && b.style ? '' : null"
+                  (click)="press(d, b.id)">{{ b.label }}</button>
+        }
+      </div>
+    </form>
+  </dialog>
+}

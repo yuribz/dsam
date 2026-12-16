@@ -14,33 +14,8 @@ import { LibraryComponent } from './library.component';
 @Component({
   selector: 'app-editor-frame',
   imports: [LibraryComponent],
-  template: `
-    <div class="frame">
-      <!-- The library is a slide-out drawer, so it doesn't take up space beside the editor. -->
-      <div class="drawer" [class.open]="libraryOpen()" [attr.aria-hidden]="!libraryOpen()" [attr.inert]="libraryOpen() ? null : ''">
-        <app-library
-          [kind]="kind()"
-          [selectedId]="current()?.id ?? null"
-          [reloadToken]="current()"
-          (open)="openFromLibrary($event)"
-          (deleted)="deleted.emit($event)" 
-          (closed)="libraryOpen.set(false)"
-          />
-      </div>
-
-      <section class="main">
-        <div class="tools">
-          <ng-content select="[tools]" />
-        </div>
-
-        <div class="stage">
-          <ng-content />
-        </div>
-
-        <footer class="statusbar" role="status">{{ status() }}</footer>
-      </section>
-    </div>
-  `,
+  templateUrl: './editor-frame.component.html',
+  styleUrl: './editor-frame.component.css',
 })
 export class EditorFrameComponent {
   kind = input.required<AssetKind>();
