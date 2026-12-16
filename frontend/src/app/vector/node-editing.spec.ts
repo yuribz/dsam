@@ -1,6 +1,6 @@
 import { PathNode } from './path';
 import { Shape } from './shape';
-import { deleteNodes, dragHandle, isSmooth, moveNode, nodeKey, parseNodeKey } from './node-editing';
+import { deleteNodes, dragHandle, insertNode, isSmooth, moveNode, nodeKey, parseNodeKey } from './node-editing';
 
 const style = { stroke: '#000000', fill: null, width: 2 };
 
@@ -54,6 +54,45 @@ describe('node-editing', () => {
 
       expect(next.out).toEqual({ x: 10, y: 10 });
       expect(next.in).toEqual({ x: -10, y: 0 });
+    });
+  });
+
+  describe('insertNode', () => {
+    it('splits a straight segment at the closest point', () => {
+      const shape = bezierOf([{ x: 0, y: 0 }, { x: 100, y: 0 }]);
+
+      const result = insertNode([shape], 0, { x: 30, y: 4 }, 6)!;
+
+      expect(result.key).toBe(nodeKey(0, 0, 1));
+      expect(result.shapes[0].subs![0].nodes).toEqual([{ x: 0, y: 0 }, { x: 30, y: 0 }, { x: 100, y: 0 }]);
+    });
+
+    it('splits a curve without changing its shape', () => {
+      const shape = bezierOf([{ x: 0, y: 0, out: { x: 0, y: 100 } }, { x: 100, y: 0, in: { x: 100, y: 100 } }]);
+
+      const nodes = insertNode([shape], 0, { x: 50, y: 75 }, 6)!.shapes[0].subs![0].nodes;
+
+      expect(nodes.length).toBe(3);
+      expect(nodes[1].x).toBeCloseTo(50, 3);
+      expect(nodes[1].y).toBeCloseTo(75, 3);
+      expect(nodes[0].out!.y).toBeCloseTo(50, 3);
+      expect(nodes[2].in!.y).toBeCloseTo(50, 3);
+    });
+
+    it('splits the closing segment of a closed shape', () => {
+      const rect: Shape = { kind: 'rect', pts: [{ x: 0, y: 0 }, { x: 100, y: 100 }], ...style };
+
+      const result = insertNode([rect], 0, { x: 0, y: 40 }, 6)!;
+
+      expect(result.key).toBe(nodeKey(0, 0, 4));
+      expect(result.shapes[0].subs![0].nodes[4]).toEqual({ x: 0, y: 40 });
+    });
+
+    it('adds nothing away from the outline or on an existing node', () => {
+      const shape = bezierOf([{ x: 0, y: 0 }, { x: 100, y: 0 }]);
+
+      expect(insertNode([shape], 0, { x: 50, y: 40 }, 6)).toBeNull();
+      expect(insertNode([shape], 0, { x: 0, y: 0 }, 6)).toBeNull();
     });
   });
 

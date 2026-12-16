@@ -18,7 +18,7 @@ import { ToolboxComponent } from '../shared/toolbox.component';
 import { ZoomDirective } from '../shared/zoom.directive';
 import { BooleanOp, Point } from './boolean';
 import { PathNode, smoothNode } from './path';
-import { deleteNodes, dragHandle, isSmooth, mapNodes, moveNode, nodeKey, nodeViewsOf, parseNodeKey } from './node-editing';
+import { deleteNodes, dragHandle, insertNode, isSmooth, mapNodes, moveNode, nodeKey, nodeViewsOf, parseNodeKey } from './node-editing';
 import {
   CANVAS_HEIGHT, CANVAS_WIDTH, DrawTool, Shape, boundingBox, combineShapes, flattenOpen, outlineOf, rectBetween,
   regionOf, translateShape,
@@ -267,11 +267,23 @@ export class VectorEditorComponent implements OnInit, UnsavedWork {
       if (!this.selected().includes(+hit)) {
         this.selected.set([+hit]);
         this.selectedNodes.set([]);
+      } else {
+        this.insertNodeAt(+hit, point);
       }
       return;
     }
     if (!e.shiftKey) this.selectedNodes.set([]);
     this.drag = { type: 'marquee', from: point, add: e.shiftKey };
+  }
+
+  /** Adds a node where the outline was clicked, ready to drag. A click inside a fill adds nothing. */
+  private insertNodeAt(index: number, point: Point) {
+    const tolerance = this.hitWidth(this.shapes()[index], this.zoomRef().level()) / 2;
+    const result = insertNode(this.shapes(), index, point, tolerance);
+    if (!result) return;
+    this.edit(result.shapes);
+    this.selectedNodes.set([result.key]);
+    this.drag = { type: 'nodes', from: point, before: result.shapes, moved: false };
   }
 
   /** Selects what lies inside the marquee: whole shapes, or nodes while editing nodes. */

@@ -52,6 +52,7 @@ export const VECTOR_SHORTCUTS: Shortcut[] = [
   { keys: 'Ctrl+A', action: 'Select all shapes (or all nodes)' },
   { keys: 'Shift+click', action: 'Add to or remove from the selection' },
   { keys: 'Arrows', action: 'Nudge the selection (Shift: by 10)' },
+  { keys: 'Click a path (A)', action: 'Add a node there' },
   { keys: 'Alt+drag handle', action: 'Move one curve handle on its own' },
   { keys: 'Wheel', action: 'Zoom at the cursor' },
   { keys: 'Middle / Space+drag', action: 'Pan' },
