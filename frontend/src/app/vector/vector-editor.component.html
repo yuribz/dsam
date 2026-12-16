@@ -52,9 +52,9 @@
           </span>
         } @else if (tool() === 'node') {
           <div class="opts-group">
-            <button [disabled]="!selectedNodes().length" title="Give the selected nodes curve handles" (click)="setSmooth(true)">Smooth</button>
-            <button [disabled]="!selectedNodes().length" title="Remove the selected nodes’ curve handles" (click)="setSmooth(false)">Corner</button>
-            <button [disabled]="!selectedNodes().length" title="Delete the selected nodes (Del)" (click)="deleteSelectedNodes()">Delete</button>
+            <button class="icon-btn" aria-label="Smooth" [disabled]="!selectedNodes().length" title="Smooth: give the selected nodes curve handles" (click)="setSmooth(true)"><app-icon name="node-smooth" /></button>
+            <button class="icon-btn" aria-label="Corner" [disabled]="!selectedNodes().length" title="Corner: remove the selected nodes’ curve handles" (click)="setSmooth(false)"><app-icon name="node-corner" /></button>
+            <button class="icon-btn" aria-label="Delete" [disabled]="!selectedNodes().length" title="Delete the selected nodes (Del)" (click)="deleteSelectedNodes()"><app-icon name="clear" /></button>
           </div>
           <span class="muted">
             {{ !selected().length ? 'Click a shape to see its nodes' : selectedNodes().length ? selectedNodes().length + ' nodes selected' : 'Click or drag a box to select nodes' }}
