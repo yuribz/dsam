@@ -1,0 +1,114 @@
+<app-editor-frame #frame [doc]="doc">
+
+  <div tools class="topstack">
+    <div class="menubar">
+      <div class="menus">
+        <app-file-menu [doc]="doc" [menus]="menus" (library)="frame.libraryOpen.set(true)">
+          <label openItem class="menu-item">Open image…
+            <input type="file" accept="image/png,image/jpeg,image/webp" hidden (change)="onFile($event); menus.close()" />
+          </label>
+        </app-file-menu>
+        <app-menu label="Image" [menus]="menus">
+          <div class="menu-item">Canvas
+            <input type="number" [value]="width" (change)="width = +$any($event.target).value" min="1" max="4096" /> ×
+            <input type="number" [value]="height" (change)="height = +$any($event.target).value" min="1" max="4096" />
+          </div>
+          <button class="menu-item" (click)="resize()">Resize canvas</button>
+          <button class="menu-item" (click)="clear()">Clear canvas</button>
+        </app-menu>
+        <app-menu label="Selection" [menus]="menus">
+          <button class="menu-item" (click)="selectAll()">Select all <kbd>Ctrl+A</kbd></button>
+          <button class="menu-item" [disabled]="!hasSelection()" (click)="deselect()">Deselect <kbd>Esc</kbd></button>
+          <button class="menu-item" [disabled]="!hasSelection()" (click)="copy()">Copy <kbd>Ctrl+C</kbd></button>
+          <button class="menu-item" [disabled]="!hasSelection()" (click)="cut()">Cut <kbd>Ctrl+X</kbd></button>
+          <button class="menu-item" [disabled]="!canPaste()" (click)="paste()">Paste <kbd>Ctrl+V</kbd></button>
+          <button class="menu-item" [disabled]="!hasSelection()" (click)="deleteSelection()">Delete selection <kbd>Del</kbd></button>
+        </app-menu>
+        <app-menu label="Settings" [menus]="menus">
+          <button class="menu-item" (click)="showHelp.set(!showHelp())">Keyboard shortcuts <kbd>?</kbd></button>
+        </app-menu>
+      </div>
+      <span class="grow"></span>
+      <button class="ghost zoom-level" (click)="zoom.reset()" title="Wheel zooms; middle-drag or Space+drag pans. Click for 100%.">{{ zoom.percent() }}%</button>
+      <button class="icon-btn" (click)="undo()" [disabled]="!canUndo()" title="Undo (Ctrl+Z)" aria-label="Undo">
+        <app-icon name="undo" />
+      </button>
+      <button class="icon-btn" (click)="redo()" [disabled]="!canRedo()" title="Redo (Ctrl+Shift+Z)" aria-label="Redo">
+        <app-icon name="redo" />
+      </button>
+    </div>
+
+    <div class="ribbon">
+      <app-color-bar [(primary)]="primary" [(secondary)]="secondary" [(active)]="activeColor" />
+      <div class="props" aria-label="Tool properties">
+        <span class="props-title">{{ toolLabel() }}</span>
+
+        @if (tool() === 'brush') {
+          <div class="opts-group">
+            @for (option of brushes; track option.id) {
+              <button [class.on]="brush() === option.id" [title]="option.label + ' (' + option.key + ')'" (click)="setBrush(option.id)">
+                {{ option.label }}
+              </button>
+            }
+          </div>
+        }
+
+        @if (tool() === 'shape') {
+          <div class="opts-group">
+            @for (option of shapes; track option.id) {
+              <button [class.on]="shape() === option.id" (click)="setShape(option.id)">{{ option.label }}</button>
+            }
+          </div>
+          <div class="opts-group">
+            @for (option of shapeModes; track option.id) {
+              <button [class.on]="shapeMode() === option.id" (click)="setShapeMode(option.id)">{{ option.label }}</button>
+            }
+          </div>
+        }
+
+        @if (tool() === 'fill') {
+          <label class="opts-row">Tolerance
+            <input type="range" min="0" max="64" [value]="tolerance()" (input)="setTolerance(+$any($event.target).value)" />
+            <span class="val">{{ tolerance() }}</span>
+          </label>
+        }
+
+        <label class="opts-row">Size
+          <input type="range" min="1" max="200" [value]="size()" (input)="setSize(+$any($event.target).value)" />
+          <span class="val">{{ size() }}</span>
+        </label>
+
+        @if (picked()) {
+          <span class="picked" title="Last picked colour">
+            <span class="swatch" [style.background]="picked()"></span>{{ picked() }}
+          </span>
+        }
+      </div>
+    </div>
+  </div>
+
+  <div class="fill ws">
+    <app-toolbox [tools]="tools" [active]="tool()" (pick)="setTool($event)" />
+
+    <div class="scroller" appZoom #zoom="appZoom">
+      <div class="canvas-wrap checker">
+        <canvas #main width="800" height="600"></canvas>
+        <canvas
+          #overlay
+          class="overlay"
+          width="800"
+          height="600"
+          [style.cursor]="tool() === 'select' ? 'cell' : 'crosshair'"
+          (pointerdown)="down($event)"
+          (pointermove)="move($event)"
+          (pointerup)="up($event)"
+          (pointercancel)="up($event)"
+          (contextmenu)="$event.preventDefault()"></canvas>
+      </div>
+    </div>
+
+    @if (showHelp()) {
+      <app-shortcut-help [shortcuts]="shortcuts" />
+    }
+  </div>
+</app-editor-frame>

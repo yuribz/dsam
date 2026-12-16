@@ -218,7 +218,8 @@ button.menu-item:hover:not(:disabled) { background: var(--hover); border-color: 
 /* Tool column sits to the left of the canvas, inside the workspace */
 .fill.ws { display: flex; }
 .fill.ws > .scroller { position: relative; inset: auto; flex: 1; min-width: 0; min-height: 0; }
-.fill.ws > .help { left: 64px; }
+/* Beside a toolbox, the cheat sheet moves clear of it. */
+.fill.ws > app-toolbox ~ app-shortcut-help > .help { left: 64px; }
 /* The canvas area is a fixed window: the appZoom directive moves and scales its child inside it. */
 .fill.ws > .scroller { display: block; overflow: hidden; padding: 0; touch-action: none; }
 .fill.ws > .scroller > * { position: absolute; top: 0; left: 0; transform-origin: 0 0; }
@@ -259,7 +260,6 @@ button.menu-item:hover:not(:disabled) { background: var(--hover); border-color: 
 .tl-overlay { position: absolute; top: 0; bottom: 0; left: 230px; right: 0; cursor: text; touch-action: none; }
 .tl-sel { position: absolute; top: 0; bottom: 0; background: rgba(59, 108, 246, 0.2); border-left: 1px solid var(--accent); border-right: 1px solid var(--accent); pointer-events: none; }
 .tl-playhead { position: absolute; top: 0; bottom: 0; width: 2px; margin-left: -1px; background: #d9423c; pointer-events: none; }
-.fx { display: flex; flex-direction: column; gap: 10px; padding: 12px 14px; background: var(--panel); border: 1px solid var(--line); border-radius: 8px; }
 
 /* 3D */
 .fill .viewport { position: absolute; inset: 0; overflow: hidden; background: var(--bg); }

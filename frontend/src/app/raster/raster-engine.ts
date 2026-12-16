@@ -1,4 +1,6 @@
 import { hexToRgb, rgbToHex } from '../shared/color';
+import { floodFill } from './flood-fill';
+import { Selection } from './selection';
 
 export interface Point { x: number; y: number }
 export interface Rect { x: number; y: number; w: number; h: number }
@@ -11,7 +13,8 @@ export type ShapeMode = 'outline' | 'fill' | 'both';
 const TAU = Math.PI * 2;
 const MAX_HISTORY_BYTES = 200_000_000;
 
-type Gesture = 'none' | 'stroke' | 'shape' | 'sel-new' | 'sel-pending' | 'sel-move';
+/** What the pointer is doing between pointerDown and pointerUp. */
+type Gesture = 'none' | 'stroke' | 'shape' | 'select';
 
 /**
  * All the canvas logic for the raster editor, with no Angular in it.
@@ -20,6 +23,9 @@ type Gesture = 'none' | 'stroke' | 'shape' | 'sel-new' | 'sel-pending' | 'sel-mo
  *  - `main`    the actual picture (this is what gets saved)
  *  - `overlay` temporary things: shape previews, the selection outline, and a
  *              selection that is being moved ("floating")
+ *
+ * Selections, the floating layer and the clipboard live in `Selection` (selection.ts).
+ * This class delegates to it for every select-tool gesture.
  */
 export class RasterEngine {
   tool: Tool = 'brush';
@@ -32,14 +38,14 @@ export class RasterEngine {
   /** Bucket fill: how far each channel (0-255) may differ from the clicked pixel and still be filled. */
   tolerance = 0;
 
-  selection: Rect | null = null;
   /** Called when undo/redo/selection state changes, so the UI can refresh. */
   onChange: () => void = () => {};
   /** Called when the eyedropper picked a colour (hex, no alpha) for the given slot. */
   onPick: (hex: string, slot: 'primary' | 'secondary') => void = () => {};
 
-  private readonly ctx: CanvasRenderingContext2D;
-  private readonly octx: CanvasRenderingContext2D;
+  private readonly mainCtx: CanvasRenderingContext2D;
+  private readonly overlayCtx: CanvasRenderingContext2D;
+  private readonly selectionState: Selection;
 
   private undoStack: ImageData[] = [];
   private redoStack: ImageData[] = [];
@@ -50,24 +56,26 @@ export class RasterEngine {
   private useSecondary = false;
   private spacingLeft = 0;
   private sprayTimer: number | undefined;
-  private preview: { a: Point; b: Point; constrain: boolean } | null = null;
-
-  /** Pixels lifted out of the picture while the user drags or after a paste. */
-  private floating: { canvas: HTMLCanvasElement; x: number; y: number } | null = null;
-  private floatOrigin: Point = { x: 0, y: 0 };
-  private clipboard: HTMLCanvasElement | null = null;
+  private preview: { from: Point; to: Point; constrain: boolean } | null = null;
   private stamps = new Map<string, HTMLCanvasElement>();
 
   constructor(private readonly main: HTMLCanvasElement, private readonly overlay: HTMLCanvasElement) {
-    this.ctx = main.getContext('2d', { willReadFrequently: true })!;
-    this.octx = overlay.getContext('2d')!;
+    this.mainCtx = main.getContext('2d', { willReadFrequently: true })!;
+    this.overlayCtx = overlay.getContext('2d')!;
+    this.selectionState = new Selection(main, this.mainCtx, {
+      snapshot: () => this.snapshot(),
+      render: () => this.render(),
+      changed: () => this.changed(),
+    });
   }
 
   get width() { return this.main.width; }
   get height() { return this.main.height; }
   get canUndo() { return this.undoStack.length > 0; }
   get canRedo() { return this.redoStack.length > 0; }
-  get hasClipboard() { return this.clipboard !== null; }
+  get hasClipboard() { return this.selectionState.hasClipboard; }
+  /** The selected rectangle, or null. */
+  get selection(): Rect | null { return this.selectionState.rect; }
 
   private get color() { return this.useSecondary ? this.secondary : this.primary; }
 
@@ -103,11 +111,12 @@ export class RasterEngine {
         break;
       case 'shape':
         this.gesture = 'shape';
-        this.preview = { a: p, b: p, constrain: opts.shift };
+        this.preview = { from: p, to: p, constrain: opts.shift };
         this.render();
         break;
       case 'select':
-        this.beginSelect(p);
+        this.gesture = 'select';
+        this.selectionState.pointerDown(p);
         break;
       case 'fill':
         this.floodFill(p, this.color);
@@ -122,22 +131,11 @@ export class RasterEngine {
         this.last = p;
         break;
       case 'shape':
-        this.preview = { a: this.start, b: p, constrain: opts.shift };
+        this.preview = { from: this.start, to: p, constrain: opts.shift };
         this.render();
         break;
-      case 'sel-new':
-        this.selection = this.rectBetween(this.start, p);
-        this.render();
-        break;
-      case 'sel-pending':
-        if (Math.hypot(p.x - this.start.x, p.y - this.start.y) <= 2) break;
-        this.lift();
-        this.gesture = 'sel-move';
-        this.floatOrigin = { x: this.floating!.x, y: this.floating!.y };
-        this.moveFloating(p);
-        break;
-      case 'sel-move':
-        this.moveFloating(p);
+      case 'select':
+        this.selectionState.pointerMove(p);
         break;
     }
   }
@@ -150,23 +148,17 @@ export class RasterEngine {
         this.changed();
         break;
       case 'shape': {
-        const pv = this.preview;
+        const preview = this.preview;
         this.preview = null;
-        if (pv && (pv.a.x !== p.x || pv.a.y !== p.y)) {
+        if (preview && (preview.from.x !== p.x || preview.from.y !== p.y)) {
           this.snapshot();
-          this.drawShape(this.ctx, this.start, p, opts.shift);
+          this.drawShape(this.mainCtx, this.start, p, opts.shift);
         }
         this.render();
         break;
       }
-      case 'sel-new':
-        if (!this.selection || this.selection.w < 2 || this.selection.h < 2) this.selection = null;
-        this.render();
-        this.changed();
-        break;
-      case 'sel-pending':
-      case 'sel-move':
-        this.changed();
+      case 'select':
+        this.selectionState.pointerUp();
         break;
     }
     this.gesture = 'none';
@@ -185,81 +177,27 @@ export class RasterEngine {
     this.commitFloating();
     const x = Math.floor(p.x), y = Math.floor(p.y);
     if (x < 0 || y < 0 || x >= this.width || y >= this.height) return null;
-    const d = this.ctx.getImageData(x, y, 1, 1).data;
-    if (d[3] === 0) return null;
-    const hex = rgbToHex(d[0], d[1], d[2]);
+    const pixel = this.mainCtx.getImageData(x, y, 1, 1).data;
+    if (pixel[3] === 0) return null;
+    const hex = rgbToHex(pixel[0], pixel[1], pixel[2]);
     this.onPick(hex, slot);
     return hex;
   }
 
   /**
-   * Contiguous (4-connected) scanline fill on the raw pixels. Pixels within `tolerance` of the
-   * clicked pixel on every channel (including alpha) are replaced by the opaque colour, so
-   * transparent areas fill too. Uses an explicit stack, one visited mask and one undo step.
+   * Bucket fill of the region under `p`, as one undo step. The pixel work is in flood-fill.ts;
+   * this method only takes the picture off the canvas and puts it back.
    */
   floodFill(p: Point, color: string) {
-    const w = this.width, h = this.height;
-    const sx = Math.floor(p.x), sy = Math.floor(p.y);
-    if (sx < 0 || sy < 0 || sx >= w || sy >= h) return;
+    const x = Math.floor(p.x), y = Math.floor(p.y);
+    if (x < 0 || y < 0 || x >= this.width || y >= this.height) return;
 
-    const img = this.ctx.getImageData(0, 0, w, h);
-    const px = img.data;
-    const px32 = new Uint32Array(px.buffer);
-    const [fr, fg, fb] = hexToRgb(color);
-    const tol = Math.max(0, Math.min(255, Math.round(this.tolerance)));
-
-    const si = sy * w + sx;
-    const sr = px[si * 4], sg = px[si * 4 + 1], sb = px[si * 4 + 2], sa = px[si * 4 + 3];
-    // Opaque fill colour in the platform's byte order.
-    const fillPx = new Uint32Array(new Uint8ClampedArray([fr, fg, fb, 255]).buffer)[0];
-    if (tol === 0 && px32[si] === fillPx) return; // nothing would change: no undo step
-
-    const seed = px32[si];
-    const matches = (i: number) => {
-      if (px32[i] === seed) return true;
-      if (tol === 0) return false;
-      const j = i * 4;
-      return (
-        Math.abs(px[j] - sr) <= tol && Math.abs(px[j + 1] - sg) <= tol &&
-        Math.abs(px[j + 2] - sb) <= tol && Math.abs(px[j + 3] - sa) <= tol
-      );
-    };
-
-    const seen = new Uint8Array(w * h);
-    let stack = new Int32Array(1024);
-    let top = 0;
-    const push = (i: number) => {
-      if (top === stack.length) { const n = new Int32Array(stack.length * 2); n.set(stack); stack = n; }
-      stack[top++] = i;
-    };
-
-    push(si);
-    while (top > 0) {
-      const i = stack[--top];
-      if (seen[i] || !matches(i)) continue;
-      const y = (i / w) | 0;
-      const row = y * w;
-      let l = i, r = i;
-      while (l > row && !seen[l - 1] && matches(l - 1)) l--;
-      while (r < row + w - 1 && !seen[r + 1] && matches(r + 1)) r++;
-      for (let k = l; k <= r; k++) { seen[k] = 1; px32[k] = fillPx; }
-      // Queue one seed per run of matching pixels on the rows above and below.
-      for (let dy = -1; dy <= 1; dy += 2) {
-        const ny = y + dy;
-        if (ny < 0 || ny >= h) continue;
-        const off = dy * w; // l and r are absolute indices, so the row above/below is just +/- w
-        let inRun = false;
-        for (let k = l; k <= r; k++) {
-          const ok = !seen[k + off] && matches(k + off);
-          if (ok && !inRun) push(k + off);
-          inRun = ok;
-        }
-      }
-    }
+    const image = this.mainCtx.getImageData(0, 0, this.width, this.height);
+    if (!floodFill(image, { x, y }, hexToRgb(color), this.tolerance)) return; // nothing changed: no undo step
 
     // The canvas itself is still untouched, so the snapshot captures the pre-fill picture.
     this.snapshot();
-    this.ctx.putImageData(img, 0, 0);
+    this.mainCtx.putImageData(image, 0, 0);
     this.changed();
   }
 
@@ -270,7 +208,7 @@ export class RasterEngine {
   setTool(tool: Tool) {
     if (tool === this.tool) return;
     this.commitFloating();
-    if (tool !== 'select') this.selection = null;
+    if (tool !== 'select') this.selectionState.unselect();
     this.tool = tool;
     this.render();
     this.changed();
@@ -283,33 +221,33 @@ export class RasterEngine {
   /** Replaces the picture with an image and sizes the canvas to fit. */
   loadImage(img: CanvasImageSource & { width: number; height: number }) {
     this.setSize(img.width, img.height);
-    this.ctx.clearRect(0, 0, this.width, this.height);
-    this.ctx.drawImage(img, 0, 0);
+    this.mainCtx.clearRect(0, 0, this.width, this.height);
+    this.mainCtx.drawImage(img, 0, 0);
   }
 
   /** Changes the canvas size, keeping the picture's top-left part. Clears undo history. */
   resize(width: number, height: number) {
-    const keep = document.createElement('canvas');
-    keep.width = this.width;
-    keep.height = this.height;
-    keep.getContext('2d')!.drawImage(this.main, 0, 0);
+    const kept = document.createElement('canvas');
+    kept.width = this.width;
+    kept.height = this.height;
+    kept.getContext('2d')!.drawImage(this.main, 0, 0);
 
     this.setSize(width, height);
-    this.ctx.drawImage(keep, 0, 0);
+    this.mainCtx.drawImage(kept, 0, 0);
   }
 
   clear() {
     this.commitFloating();
     this.snapshot();
-    this.ctx.clearRect(0, 0, this.width, this.height);
-    this.selection = null;
+    this.mainCtx.clearRect(0, 0, this.width, this.height);
+    this.selectionState.unselect();
     this.render();
   }
 
   /** Starts a fresh transparent picture. */
   reset(width = this.width, height = this.height) {
     this.setSize(width, height);
-    this.ctx.clearRect(0, 0, width, height);
+    this.mainCtx.clearRect(0, 0, width, height);
   }
 
   /** The drawing as a canvas (a floating selection is dropped first), for exporting in other formats. */
@@ -333,9 +271,9 @@ export class RasterEngine {
     this.commitFloating();
     const previous = this.undoStack.pop();
     if (!previous) return;
-    this.redoStack.push(this.ctx.getImageData(0, 0, this.width, this.height));
-    this.ctx.putImageData(previous, 0, 0);
-    this.selection = null;
+    this.redoStack.push(this.mainCtx.getImageData(0, 0, this.width, this.height));
+    this.mainCtx.putImageData(previous, 0, 0);
+    this.selectionState.unselect();
     this.render();
     this.changed();
   }
@@ -344,16 +282,16 @@ export class RasterEngine {
     this.commitFloating();
     const next = this.redoStack.pop();
     if (!next) return;
-    this.undoStack.push(this.ctx.getImageData(0, 0, this.width, this.height));
-    this.ctx.putImageData(next, 0, 0);
-    this.selection = null;
+    this.undoStack.push(this.mainCtx.getImageData(0, 0, this.width, this.height));
+    this.mainCtx.putImageData(next, 0, 0);
+    this.selectionState.unselect();
     this.render();
     this.changed();
   }
 
   /** Saves the current picture so the next change can be undone. */
   private snapshot() {
-    this.undoStack.push(this.ctx.getImageData(0, 0, this.width, this.height));
+    this.undoStack.push(this.mainCtx.getImageData(0, 0, this.width, this.height));
     this.redoStack = [];
     // Big canvases use a lot of memory per snapshot, so cap by size, not count.
     const maxEntries = Math.max(5, Math.floor(MAX_HISTORY_BYTES / (this.width * this.height * 4)));
@@ -362,157 +300,44 @@ export class RasterEngine {
   }
 
   // ---------------------------------------------------------------------------
-  // Selection, clipboard
+  // Selection and clipboard (see selection.ts)
   // ---------------------------------------------------------------------------
 
   selectAll() {
-    this.commitFloating();
-    this.selection = { x: 0, y: 0, w: this.width, h: this.height };
-    this.render();
-    this.changed();
+    this.selectionState.selectAll();
   }
 
   deselect() {
-    this.commitFloating();
-    this.selection = null;
-    this.render();
-    this.changed();
+    this.selectionState.deselect();
   }
 
   /** Puts a floating selection down where it is. */
   commitFloating() {
-    const f = this.floating;
-    if (!f) return;
-    this.ctx.drawImage(f.canvas, f.x, f.y);
-    this.floating = null;
-    this.selection = this.clipToCanvas({ x: f.x, y: f.y, w: f.canvas.width, h: f.canvas.height });
-    this.render();
-    this.changed();
+    this.selectionState.commit();
   }
 
   /** Erases the selected pixels (or throws away a floating selection). */
   deleteSelection() {
-    if (this.floating) {
-      this.floating = null; // the pixels were already removed from the picture when lifted
-      this.selection = null;
-    } else if (this.selection) {
-      this.snapshot();
-      const s = this.selection;
-      this.ctx.clearRect(s.x, s.y, s.w, s.h);
-    } else {
-      return;
-    }
-    this.render();
-    this.changed();
+    this.selectionState.erase();
   }
 
-  async copy() {
-    const src = this.floating?.canvas ?? this.cropSelection();
-    if (!src) return;
-    const copy = document.createElement('canvas');
-    copy.width = src.width;
-    copy.height = src.height;
-    copy.getContext('2d')!.drawImage(src, 0, 0);
-    this.clipboard = copy;
-    this.changed();
-
-    // Also put it on the system clipboard so other apps can paste it. Best effort.
-    try {
-      const blob = await new Promise<Blob | null>(r => copy.toBlob(r, 'image/png'));
-      if (blob && 'ClipboardItem' in window) {
-        await navigator.clipboard.write([new ClipboardItem({ 'image/png': blob })]);
-      }
-    } catch {
-      /* clipboard permission denied: the internal clipboard still works */
-    }
+  copy() {
+    return this.selectionState.copy();
   }
 
   async cut() {
-    await this.copy();
-    this.deleteSelection();
+    await this.selectionState.copy();
+    this.selectionState.erase();
   }
 
   /** Pastes the editor's own clipboard. Returns false if it is empty. */
   pasteInternal(): boolean {
-    if (!this.clipboard) return false;
-    this.pasteCanvas(this.clipboard);
-    return true;
+    return this.selectionState.pasteClipboard();
   }
 
   /** Pastes any image as a floating selection in the top-left corner, ready to move. */
   pasteCanvas(source: HTMLCanvasElement) {
-    this.commitFloating();
-    this.snapshot();
-    const copy = document.createElement('canvas');
-    copy.width = source.width;
-    copy.height = source.height;
-    copy.getContext('2d')!.drawImage(source, 0, 0);
-    this.floating = { canvas: copy, x: 0, y: 0 };
-    this.selection = { x: 0, y: 0, w: copy.width, h: copy.height };
-    this.render();
-    this.changed();
-  }
-
-  private beginSelect(p: Point) {
-    const inside = (r: Rect | null) => !!r && p.x >= r.x && p.x < r.x + r.w && p.y >= r.y && p.y < r.y + r.h;
-
-    if (this.floating && inside(this.selection)) {
-      this.gesture = 'sel-move';
-      this.floatOrigin = { x: this.floating.x, y: this.floating.y };
-    } else if (!this.floating && inside(this.selection)) {
-      this.gesture = 'sel-pending'; // lift the pixels only once the pointer actually moves
-    } else {
-      this.commitFloating();
-      this.selection = null;
-      this.gesture = 'sel-new';
-      this.render();
-      this.changed();
-    }
-  }
-
-  /** Cuts the selected pixels out of the picture into a movable layer. */
-  private lift() {
-    const s = this.selection;
-    if (!s) return;
-    this.snapshot();
-    const layer = this.cropSelection()!;
-    this.ctx.clearRect(s.x, s.y, s.w, s.h);
-    this.floating = { canvas: layer, x: s.x, y: s.y };
-  }
-
-  private moveFloating(p: Point) {
-    const f = this.floating;
-    if (!f) return;
-    f.x = Math.round(this.floatOrigin.x + p.x - this.start.x);
-    f.y = Math.round(this.floatOrigin.y + p.y - this.start.y);
-    this.selection = { x: f.x, y: f.y, w: f.canvas.width, h: f.canvas.height };
-    this.render();
-  }
-
-  private cropSelection(): HTMLCanvasElement | null {
-    const s = this.selection;
-    if (!s) return null;
-    const c = document.createElement('canvas');
-    c.width = s.w;
-    c.height = s.h;
-    c.getContext('2d')!.drawImage(this.main, s.x, s.y, s.w, s.h, 0, 0, s.w, s.h);
-    return c;
-  }
-
-  private rectBetween(a: Point, b: Point): Rect {
-    const x0 = Math.max(0, Math.min(this.width, Math.round(Math.min(a.x, b.x))));
-    const y0 = Math.max(0, Math.min(this.height, Math.round(Math.min(a.y, b.y))));
-    const x1 = Math.max(0, Math.min(this.width, Math.round(Math.max(a.x, b.x))));
-    const y1 = Math.max(0, Math.min(this.height, Math.round(Math.max(a.y, b.y))));
-    return { x: x0, y: y0, w: x1 - x0, h: y1 - y0 };
-  }
-
-  private clipToCanvas(r: Rect): Rect | null {
-    const x0 = Math.max(0, r.x);
-    const y0 = Math.max(0, r.y);
-    const x1 = Math.min(this.width, r.x + r.w);
-    const y1 = Math.min(this.height, r.y + r.h);
-    return x1 - x0 > 0 && y1 - y0 > 0 ? { x: x0, y: y0, w: x1 - x0, h: y1 - y0 } : null;
+    this.selectionState.paste(source);
   }
 
   // ---------------------------------------------------------------------------
@@ -520,16 +345,16 @@ export class RasterEngine {
   // ---------------------------------------------------------------------------
 
   private firstDab(p: Point) {
-    const c = this.ctx;
+    const context = this.mainCtx;
     if (this.tool === 'pencil') return this.pencilLine(p, p);
     if (this.tool === 'eraser') return this.line(p, p, true);
 
     switch (this.brush) {
       case 'round':
-        c.fillStyle = this.color;
-        c.beginPath();
-        c.arc(p.x, p.y, this.size / 2, 0, TAU);
-        c.fill();
+        context.fillStyle = this.color;
+        context.beginPath();
+        context.arc(p.x, p.y, this.size / 2, 0, TAU);
+        context.fill();
         break;
       case 'soft':
         this.stamp(p);
@@ -544,114 +369,123 @@ export class RasterEngine {
   }
 
   private strokeTo(p: Point) {
-    const a = this.last;
-    if (this.tool === 'pencil') return this.pencilLine(a, p);
-    if (this.tool === 'eraser') return this.line(a, p, true);
+    const from = this.last;
+    if (this.tool === 'pencil') return this.pencilLine(from, p);
+    if (this.tool === 'eraser') return this.line(from, p, true);
 
     switch (this.brush) {
       case 'round':
-        this.line(a, p, false);
+        this.line(from, p, false);
         break;
       case 'soft':
-        this.stampAlong(a, p);
+        this.stampAlong(from, p);
         break;
       case 'spray':
         this.spray(p);
         break;
       case 'marker':
-        this.markerSegment(a, p);
+        this.markerSegment(from, p);
         break;
     }
   }
 
   /** Smooth round line (also the eraser, which cuts a transparent hole). */
   private line(a: Point, b: Point, erase: boolean) {
-    const c = this.ctx;
-    c.save();
-    if (erase) c.globalCompositeOperation = 'destination-out';
-    c.strokeStyle = this.color;
-    c.lineWidth = this.size;
-    c.lineCap = 'round';
-    c.lineJoin = 'round';
-    c.beginPath();
-    c.moveTo(a.x, a.y);
-    c.lineTo(b.x, b.y);
-    c.stroke();
-    c.restore();
+    const context = this.mainCtx;
+    context.save();
+    if (erase) context.globalCompositeOperation = 'destination-out';
+    context.strokeStyle = this.color;
+    context.lineWidth = this.size;
+    context.lineCap = 'round';
+    context.lineJoin = 'round';
+    context.beginPath();
+    context.moveTo(a.x, a.y);
+    context.lineTo(b.x, b.y);
+    context.stroke();
+    context.restore();
   }
 
   /** Hard, pixel-exact square pixels: no anti-aliasing, like a real pencil tool. */
   private pencilLine(a: Point, b: Point) {
-    const c = this.ctx;
-    const s = Math.max(1, Math.round(this.size));
-    const half = Math.floor(s / 2);
-    c.fillStyle = this.color;
+    const context = this.mainCtx;
+    const pixelSize = Math.max(1, Math.round(this.size));
+    const half = Math.floor(pixelSize / 2);
+    context.fillStyle = this.color;
 
+    // Bresenham's line algorithm: visits every pixel on the way from a to b.
     let x = Math.round(a.x), y = Math.round(a.y);
-    const x1 = Math.round(b.x), y1 = Math.round(b.y);
-    const dx = Math.abs(x1 - x), dy = -Math.abs(y1 - y);
-    const sx = x < x1 ? 1 : -1, sy = y < y1 ? 1 : -1;
-    let err = dx + dy;
+    const targetX = Math.round(b.x), targetY = Math.round(b.y);
+    const dx = Math.abs(targetX - x), dy = -Math.abs(targetY - y);
+    const stepX = x < targetX ? 1 : -1, stepY = y < targetY ? 1 : -1;
+    let error = dx + dy;
 
     for (;;) {
-      c.fillRect(x - half, y - half, s, s); // Bresenham: every pixel on the way
-      if (x === x1 && y === y1) break;
-      const e2 = 2 * err;
-      if (e2 >= dy) { err += dy; x += sx; }
-      if (e2 <= dx) { err += dx; y += sy; }
+      context.fillRect(x - half, y - half, pixelSize, pixelSize);
+      if (x === targetX && y === targetY) break;
+      const doubled = 2 * error;
+      if (doubled >= dy) { error += dy; x += stepX; }
+      if (doubled <= dx) { error += dx; y += stepY; }
     }
   }
 
   /** Soft brush: stamps a blurry dot repeatedly along the path. */
   private stamp(p: Point) {
-    const s = this.softStamp(this.color);
-    this.ctx.drawImage(s, p.x - s.width / 2, p.y - s.height / 2);
+    const dot = this.softStamp(this.color);
+    this.mainCtx.drawImage(dot, p.x - dot.width / 2, p.y - dot.height / 2);
   }
 
+  /** Stamps every `spacing` pixels along a→b. `spacingLeft` carries the remainder into the next segment. */
   private stampAlong(a: Point, b: Point) {
     const spacing = Math.max(1, this.size * 0.1);
-    const dist = Math.hypot(b.x - a.x, b.y - a.y);
-    let d = this.spacingLeft;
-    while (d <= dist) {
-      const t = dist === 0 ? 0 : d / dist;
+    const length = Math.hypot(b.x - a.x, b.y - a.y);
+    let along = this.spacingLeft;
+    while (along <= length) {
+      const t = length === 0 ? 0 : along / length;
       this.stamp({ x: a.x + (b.x - a.x) * t, y: a.y + (b.y - a.y) * t });
-      d += spacing;
+      along += spacing;
     }
-    this.spacingLeft = d - dist;
+    this.spacingLeft = along - length;
   }
 
+  /** A blurry round dot for the soft brush. Cached per colour and size, since it is drawn often. */
   private softStamp(color: string): HTMLCanvasElement {
     const key = `${color}|${Math.round(this.size)}`;
     const cached = this.stamps.get(key);
     if (cached) return cached;
 
-    const d = Math.max(2, Math.ceil(this.size));
-    const c = document.createElement('canvas');
-    c.width = c.height = d;
-    const g = c.getContext('2d')!;
-    const [r, gr, b] = hexToRgb(color);
-    const grad = g.createRadialGradient(d / 2, d / 2, 0, d / 2, d / 2, d / 2);
-    grad.addColorStop(0, `rgba(${r},${gr},${b},0.5)`);
-    grad.addColorStop(0.4, `rgba(${r},${gr},${b},0.35)`);
-    grad.addColorStop(1, `rgba(${r},${gr},${b},0)`);
-    g.fillStyle = grad;
-    g.fillRect(0, 0, d, d);
+    const diameter = Math.max(2, Math.ceil(this.size));
+    const canvas = document.createElement('canvas');
+    canvas.width = canvas.height = diameter;
+    const context = canvas.getContext('2d')!;
+    const [red, green, blue] = hexToRgb(color);
+    const gradient = context.createRadialGradient(diameter / 2, diameter / 2, 0, diameter / 2, diameter / 2, diameter / 2);
+    gradient.addColorStop(0, `rgba(${red},${green},${blue},0.5)`);
+    gradient.addColorStop(0.4, `rgba(${red},${green},${blue},0.35)`);
+    gradient.addColorStop(1, `rgba(${red},${green},${blue},0)`);
+    context.fillStyle = gradient;
+    context.fillRect(0, 0, diameter, diameter);
 
     if (this.stamps.size > 40) this.stamps.clear();
-    this.stamps.set(key, c);
-    return c;
+    this.stamps.set(key, canvas);
+    return canvas;
   }
 
   /** Spray paint: random single pixels inside a circle. */
   private spray(p: Point) {
-    const c = this.ctx;
-    c.fillStyle = this.color;
+    const context = this.mainCtx;
+    context.fillStyle = this.color;
     const radius = this.size / 2;
     const dots = Math.max(6, Math.round(this.size * 0.8));
     for (let i = 0; i < dots; i++) {
       const angle = Math.random() * TAU;
-      const dist = Math.sqrt(Math.random()) * radius;
-      c.fillRect(Math.round(p.x + Math.cos(angle) * dist), Math.round(p.y + Math.sin(angle) * dist), 1, 1);
+      // sqrt spreads the dots evenly over the circle's area rather than bunching them in the middle.
+      const distance = Math.sqrt(Math.random()) * radius;
+      context.fillRect(
+        Math.round(p.x + Math.cos(angle) * distance),
+        Math.round(p.y + Math.sin(angle) * distance),
+        1,
+        1,
+      );
     }
   }
 
@@ -660,18 +494,18 @@ export class RasterEngine {
     const angle = -Math.PI / 4;
     const dx = (Math.cos(angle) * this.size) / 2;
     const dy = (Math.sin(angle) * this.size) / 2;
-    const c = this.ctx;
-    c.fillStyle = this.color;
-    c.strokeStyle = this.color;
-    c.lineWidth = 1;
-    c.beginPath();
-    c.moveTo(a.x - dx, a.y - dy);
-    c.lineTo(a.x + dx, a.y + dy);
-    c.lineTo(b.x + dx, b.y + dy);
-    c.lineTo(b.x - dx, b.y - dy);
-    c.closePath();
-    c.fill();
-    c.stroke();
+    const context = this.mainCtx;
+    context.fillStyle = this.color;
+    context.strokeStyle = this.color;
+    context.lineWidth = 1;
+    context.beginPath();
+    context.moveTo(a.x - dx, a.y - dy);
+    context.lineTo(a.x + dx, a.y + dy);
+    context.lineTo(b.x + dx, b.y + dy);
+    context.lineTo(b.x - dx, b.y - dy);
+    context.closePath();
+    context.fill();
+    context.stroke();
   }
 
   // ---------------------------------------------------------------------------
@@ -683,53 +517,53 @@ export class RasterEngine {
    * inside. Both strokes in primary and fills with secondary. Right mouse swaps the two.
    * `constrain` (Shift) makes squares, circles and 45-degree lines.
    */
-  private drawShape(c: CanvasRenderingContext2D, a: Point, b: Point, constrain: boolean) {
+  private drawShape(context: CanvasRenderingContext2D, a: Point, b: Point, constrain: boolean) {
     let end = b;
     const dx = b.x - a.x, dy = b.y - a.y;
     if (constrain) {
       if (this.shape === 'line') {
         const step = Math.PI / 4;
         const angle = Math.round(Math.atan2(dy, dx) / step) * step;
-        const len = Math.hypot(dx, dy);
-        end = { x: a.x + Math.cos(angle) * len, y: a.y + Math.sin(angle) * len };
+        const length = Math.hypot(dx, dy);
+        end = { x: a.x + Math.cos(angle) * length, y: a.y + Math.sin(angle) * length };
       } else {
-        const m = Math.max(Math.abs(dx), Math.abs(dy));
-        end = { x: a.x + (dx < 0 ? -m : m), y: a.y + (dy < 0 ? -m : m) };
+        const longest = Math.max(Math.abs(dx), Math.abs(dy));
+        end = { x: a.x + (dx < 0 ? -longest : longest), y: a.y + (dy < 0 ? -longest : longest) };
       }
     }
 
     const main = this.useSecondary ? this.secondary : this.primary;
     const other = this.useSecondary ? this.primary : this.secondary;
-    const x = Math.min(a.x, end.x), y = Math.min(a.y, end.y);
-    const w = Math.abs(end.x - a.x), h = Math.abs(end.y - a.y);
+    const left = Math.min(a.x, end.x), top = Math.min(a.y, end.y);
+    const width = Math.abs(end.x - a.x), height = Math.abs(end.y - a.y);
 
-    c.save();
-    c.lineWidth = this.size;
-    c.lineJoin = 'miter';
-    c.lineCap = 'round';
-    c.beginPath();
+    context.save();
+    context.lineWidth = this.size;
+    context.lineJoin = 'miter';
+    context.lineCap = 'round';
+    context.beginPath();
     if (this.shape === 'line') {
-      c.moveTo(a.x, a.y);
-      c.lineTo(end.x, end.y);
-      c.strokeStyle = main;
-      c.stroke();
+      context.moveTo(a.x, a.y);
+      context.lineTo(end.x, end.y);
+      context.strokeStyle = main;
+      context.stroke();
     } else {
-      if (this.shape === 'rect') c.rect(x, y, w, h);
-      else c.ellipse(x + w / 2, y + h / 2, w / 2, h / 2, 0, 0, TAU);
+      if (this.shape === 'rect') context.rect(left, top, width, height);
+      else context.ellipse(left + width / 2, top + height / 2, width / 2, height / 2, 0, 0, TAU);
 
       if (this.shapeMode === 'fill') {
-        c.fillStyle = main;
-        c.fill();
+        context.fillStyle = main;
+        context.fill();
       } else {
         if (this.shapeMode === 'both') {
-          c.fillStyle = other;
-          c.fill();
+          context.fillStyle = other;
+          context.fill();
         }
-        c.strokeStyle = main;
-        c.stroke();
+        context.strokeStyle = main;
+        context.stroke();
       }
     }
-    c.restore();
+    context.restore();
   }
 
   // ---------------------------------------------------------------------------
@@ -738,23 +572,12 @@ export class RasterEngine {
 
   /** Redraws everything temporary: floating pixels, shape preview, selection outline. */
   render() {
-    const o = this.octx;
-    o.clearRect(0, 0, this.width, this.height);
+    const overlay = this.overlayCtx;
+    overlay.clearRect(0, 0, this.width, this.height);
 
-    if (this.floating) o.drawImage(this.floating.canvas, this.floating.x, this.floating.y);
-    if (this.preview) this.drawShape(o, this.preview.a, this.preview.b, this.preview.constrain);
-
-    const s = this.selection;
-    if (s) {
-      o.save();
-      o.lineWidth = 1;
-      o.strokeStyle = '#fff';
-      o.strokeRect(s.x + 0.5, s.y + 0.5, s.w - 1, s.h - 1);
-      o.setLineDash([5, 5]);
-      o.strokeStyle = '#000';
-      o.strokeRect(s.x + 0.5, s.y + 0.5, s.w - 1, s.h - 1);
-      o.restore();
-    }
+    this.selectionState.drawFloating(overlay);
+    if (this.preview) this.drawShape(overlay, this.preview.from, this.preview.to, this.preview.constrain);
+    this.selectionState.drawOutline(overlay);
   }
 
   private setSize(width: number, height: number) {
@@ -764,8 +587,7 @@ export class RasterEngine {
     this.main.height = this.overlay.height = h;
     this.undoStack = [];
     this.redoStack = [];
-    this.selection = null;
-    this.floating = null;
+    this.selectionState.reset();
     this.render();
     this.changed();
   }

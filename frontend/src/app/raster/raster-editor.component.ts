@@ -3,7 +3,7 @@ import { AssetService } from '../core/asset.service';
 import { EditorDocument } from '../core/editor-document';
 import { IMAGE_EXPORTS } from '../core/export-formats';
 import { exportImage } from '../core/image-export';
-import { isTyping } from '../core/keyboard';
+import { hasCommandKey, isTyping, toolForKey } from '../core/keyboard';
 import { MenuState } from '../core/menu-state';
 import { UnsavedWork } from '../core/unsaved';
 import { ColorBarComponent } from '../shared/color-bar.component';
@@ -11,191 +11,31 @@ import { EditorFrameComponent } from '../shared/editor-frame.component';
 import { FileMenuComponent } from '../shared/file-menu.component';
 import { IconComponent } from '../shared/icon.component';
 import { MenuComponent } from '../shared/menu.component';
+import { ShortcutHelpComponent } from '../shared/shortcut-help.component';
+import { ToolboxComponent } from '../shared/toolbox.component';
 import { ZoomDirective } from '../shared/zoom.directive';
 import { BrushType, Point, RasterEngine, ShapeMode, ShapeType, Tool } from './raster-engine';
+import { BRUSHES, SHAPE_MODES, SHAPES, SHORTCUTS, TOOLS } from './raster-tools';
 
 @Component({
   selector: 'app-raster-editor',
-  imports: [EditorFrameComponent, ColorBarComponent, FileMenuComponent, MenuComponent, IconComponent, ZoomDirective],
-  template: `
-    <app-editor-frame #frame [doc]="doc">
-
-      <div tools class="topstack">
-        <div class="menubar">
-          <div class="menus">
-            <app-file-menu [doc]="doc" [menus]="menus" (library)="frame.libraryOpen.set(true)">
-              <label openItem class="menu-item">Open image…
-                <input type="file" accept="image/png,image/jpeg,image/webp" hidden (change)="onFile($event); menus.close()" />
-              </label>
-            </app-file-menu>
-            <app-menu label="Image" [menus]="menus">
-              <div class="menu-item">Canvas
-                <input type="number" [value]="width" (change)="width = +$any($event.target).value" min="1" max="4096" /> ×
-                <input type="number" [value]="height" (change)="height = +$any($event.target).value" min="1" max="4096" />
-              </div>
-              <button class="menu-item" (click)="resize()">Resize canvas</button>
-              <button class="menu-item" (click)="clear()">Clear canvas</button>
-            </app-menu>
-            <app-menu label="Selection" [menus]="menus">
-              <button class="menu-item" (click)="selectAll()">Select all <kbd>Ctrl+A</kbd></button>
-              <button class="menu-item" [disabled]="!hasSelection()" (click)="deselect()">Deselect <kbd>Esc</kbd></button>
-              <button class="menu-item" [disabled]="!hasSelection()" (click)="copy()">Copy <kbd>Ctrl+C</kbd></button>
-              <button class="menu-item" [disabled]="!hasSelection()" (click)="cut()">Cut <kbd>Ctrl+X</kbd></button>
-              <button class="menu-item" [disabled]="!canPaste()" (click)="paste()">Paste <kbd>Ctrl+V</kbd></button>
-              <button class="menu-item" [disabled]="!hasSelection()" (click)="deleteSelection()">Delete selection <kbd>Del</kbd></button>
-            </app-menu>
-            <app-menu label="Settings" [menus]="menus">
-              <button class="menu-item" (click)="showHelp.set(!showHelp())">Keyboard shortcuts <kbd>?</kbd></button>
-            </app-menu>
-          </div>
-          <span class="grow"></span>
-          <button class="ghost zoom-level" (click)="zoom.reset()" title="Wheel zooms; middle-drag or Space+drag pans. Click for 100%.">{{ zoom.percent() }}%</button>
-          <button class="icon-btn" (click)="undo()" [disabled]="!canUndo()" title="Undo (Ctrl+Z)" aria-label="Undo">
-            <app-icon name="undo" />
-          </button>
-          <button class="icon-btn" (click)="redo()" [disabled]="!canRedo()" title="Redo (Ctrl+Shift+Z)" aria-label="Redo">
-            <app-icon name="redo" />
-          </button>
-        </div>
-
-        <div class="ribbon">
-          <app-color-bar [(primary)]="primary" [(secondary)]="secondary" [(active)]="activeColor" />
-          <div class="props" aria-label="Tool properties">
-            <span class="props-title">{{ toolLabel() }}</span>
-
-            @if (tool() === 'brush') {
-              <div class="opts-group">
-                @for (b of brushes; track b.id) {
-                  <button [class.on]="brush() === b.id" [title]="b.label + ' (' + b.key + ')'" (click)="setBrush(b.id)">
-                    {{ b.label }}
-                  </button>
-                }
-              </div>
-            }
-
-            @if (tool() === 'shape') {
-              <div class="opts-group">
-                @for (s of shapes; track s.id) {
-                  <button [class.on]="shape() === s.id" (click)="setShape(s.id)">{{ s.label }}</button>
-                }
-              </div>
-              <div class="opts-group">
-                @for (m of shapeModes; track m.id) {
-                  <button [class.on]="shapeMode() === m.id" (click)="setShapeMode(m.id)">{{ m.label }}</button>
-                }
-              </div>
-            }
-
-            @if (tool() === 'fill') {
-              <label class="opts-row">Tolerance
-                <input type="range" min="0" max="64" [value]="tolerance()" (input)="setTolerance(+$any($event.target).value)" />
-                <span class="val">{{ tolerance() }}</span>
-              </label>
-            }
-
-            <label class="opts-row">Size
-              <input type="range" min="1" max="200" [value]="size()" (input)="setSize(+$any($event.target).value)" />
-              <span class="val">{{ size() }}</span>
-            </label>
-
-            @if (picked()) {
-              <span class="picked" title="Last picked colour">
-                <span class="swatch" [style.background]="picked()"></span>{{ picked() }}
-              </span>
-            }
-          </div>
-        </div>
-      </div>
-
-      <div class="fill ws">
-        <nav class="toolbox" aria-label="Tools">
-          @for (t of tools; track t.id) {
-            <button class="icon-btn" [class.on]="tool() === t.id" [title]="t.label + ' (' + t.key + ')'"
-                    [attr.aria-label]="t.label" (click)="setTool(t.id)">
-              <app-icon [name]="t.id" />
-            </button>
-          }
-        </nav>
-
-        <div class="scroller" appZoom #zoom="appZoom">
-          <div class="canvas-wrap checker">
-            <canvas #main width="800" height="600"></canvas>
-            <canvas
-              #overlay
-              class="overlay"
-              width="800"
-              height="600"
-              [style.cursor]="tool() === 'select' ? 'cell' : 'crosshair'"
-              (pointerdown)="down($event)"
-              (pointermove)="move($event)"
-              (pointerup)="up($event)"
-              (pointercancel)="up($event)"
-              (contextmenu)="$event.preventDefault()"></canvas>
-          </div>
-        </div>
-
-        @if (showHelp()) {
-          <div class="help">
-            <strong>Shortcuts</strong>
-            <dl>
-              <dt>B</dt><dd>Brush (press again to cycle types, or 1–4)</dd>
-              <dt>P</dt><dd>Pencil</dd>
-              <dt>E</dt><dd>Eraser</dd>
-              <dt>U</dt><dd>Shapes (press again to cycle)</dd>
-              <dt>G</dt><dd>Fill bucket (left primary, right secondary; tolerance slider)</dd>
-              <dt>I</dt><dd>Eyedropper (right-click or Shift+click for secondary)</dd>
-              <dt>Alt+click</dt><dd>Eyedropper from any tool</dd>
-              <dt>M</dt><dd>Select</dd>
-              <dt>X</dt><dd>Swap colors</dd>
-              <dt>D</dt><dd>Default colors</dd>
-              <dt>[ &nbsp;]</dt><dd>Smaller / larger</dd>
-              <dt>Shift</dt><dd>Constrain shapes</dd>
-              <dt>Right-click</dt><dd>Draw with secondary color</dd>
-              <dt>Ctrl+Z / Ctrl+Shift+Z</dt><dd>Undo / redo</dd>
-              <dt>Ctrl+A</dt><dd>Select all</dd>
-              <dt>Ctrl+C / X / V</dt><dd>Copy / cut / paste</dd>
-              <dt>Wheel</dt><dd>Zoom at the cursor</dd>
-              <dt>Middle / Space+drag</dt><dd>Pan</dd>
-              <dt>Delete</dt><dd>Clear selection</dd>
-              <dt>Enter / Esc</dt><dd>Drop / deselect</dd>
-            </dl>
-          </div>
-        }
-      </div>
-    </app-editor-frame>
-  `,
+  imports: [
+    EditorFrameComponent, ColorBarComponent, FileMenuComponent, MenuComponent, IconComponent, ZoomDirective,
+    ToolboxComponent, ShortcutHelpComponent,
+  ],
+  templateUrl: './raster-editor.component.html',
+  styleUrl: './raster-editor.component.css',
 })
 export class RasterEditorComponent implements AfterViewInit, UnsavedWork {
   private api = inject(AssetService);
   private mainRef = viewChild.required<ElementRef<HTMLCanvasElement>>('main');
   private overlayRef = viewChild.required<ElementRef<HTMLCanvasElement>>('overlay');
 
-
-  readonly tools: { id: Tool; label: string; key: string }[] = [
-    { id: 'brush', label: 'Brush', key: 'B' },
-    { id: 'pencil', label: 'Pencil', key: 'P' },
-    { id: 'eraser', label: 'Eraser', key: 'E' },
-    { id: 'shape', label: 'Shapes', key: 'U' },
-    { id: 'fill', label: 'Fill', key: 'G' },
-    { id: 'eyedropper', label: 'Picker', key: 'I' },
-    { id: 'select', label: 'Select', key: 'M' },
-  ];
-  readonly brushes: { id: BrushType; label: string; key: string }[] = [
-    { id: 'round', label: 'Round', key: '1' },
-    { id: 'soft', label: 'Soft', key: '2' },
-    { id: 'spray', label: 'Spray', key: '3' },
-    { id: 'marker', label: 'Marker', key: '4' },
-  ];
-  readonly shapes: { id: ShapeType; label: string }[] = [
-    { id: 'line', label: 'Line' },
-    { id: 'rect', label: 'Rectangle' },
-    { id: 'ellipse', label: 'Ellipse' },
-  ];
-  readonly shapeModes: { id: ShapeMode; label: string }[] = [
-    { id: 'outline', label: 'Outline' },
-    { id: 'fill', label: 'Fill' },
-    { id: 'both', label: 'Both' },
-  ];
+  readonly tools = TOOLS;
+  readonly brushes = BRUSHES;
+  readonly shapes = SHAPES;
+  readonly shapeModes = SHAPE_MODES;
+  readonly shortcuts = SHORTCUTS;
 
   readonly menus = new MenuState();
 
@@ -264,6 +104,7 @@ export class RasterEditorComponent implements AfterViewInit, UnsavedWork {
     this.engine.pointerUp(this.point(e), { shift: e.shiftKey });
   }
 
+  /** Converts a pointer event to canvas pixels, which differ from CSS pixels when the canvas is zoomed. */
   private point(e: PointerEvent): Point {
     const canvas = this.overlayRef().nativeElement;
     const r = canvas.getBoundingClientRect();
@@ -343,10 +184,10 @@ export class RasterEditorComponent implements AfterViewInit, UnsavedWork {
   @HostListener('document:keydown', ['$event'])
   onKey(e: KeyboardEvent) {
     if (isTyping(e.target)) return;
-    const k = e.key.toLowerCase();
+    const key = e.key.toLowerCase();
 
-    if (e.ctrlKey || e.metaKey) {
-      switch (k) {
+    if (hasCommandKey(e)) {
+      switch (key) {
         case 'z':
           e.preventDefault();
           if (e.shiftKey) this.redo(); else this.undo();
@@ -371,17 +212,18 @@ export class RasterEditorComponent implements AfterViewInit, UnsavedWork {
       return;
     }
 
-    switch (k) {
-      case 'b': this.cycle('brush'); break;
-      case 'p': this.setTool('pencil'); break;
-      case 'e': this.setTool('eraser'); break;
-      case 'u': this.cycle('shape'); break;
-      case 'm': this.setTool('select'); break;
-      case 'g': this.setTool('fill'); break;
-      case 'i': this.setTool('eyedropper'); break;
+    // A tool's own key picks it. Pressing it again cycles through the brush types or shapes.
+    const tool = toolForKey(this.tools, key);
+    if (tool) {
+      if (tool.id === 'brush' || tool.id === 'shape') this.cycle(tool.id);
+      else this.setTool(tool.id);
+      return;
+    }
+
+    switch (key) {
       case 'x': this.swapColors(); break;
       case 'd': this.primary.set('#000000'); this.secondary.set('#ffffff'); break;
-      case '1': case '2': case '3': case '4': this.setBrush(this.brushes[+k - 1].id); break;
+      case '1': case '2': case '3': case '4': this.setBrush(this.brushes[+key - 1].id); break;
       case '[': this.setSize(this.size() - this.step()); break;
       case ']': this.setSize(this.size() + this.step()); break;
       case 'delete':
@@ -437,6 +279,7 @@ export class RasterEditorComponent implements AfterViewInit, UnsavedWork {
     this.secondary.set(p);
   }
 
+  /** How much the [ and ] keys change the size by: fine steps for small brushes, coarse for big ones. */
   private step() {
     const s = this.size();
     return s < 10 ? 1 : s < 50 ? 5 : 10;
