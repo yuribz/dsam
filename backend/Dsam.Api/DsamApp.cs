@@ -1,5 +1,3 @@
-using System.Text.Json;
-using System.Text.Json.Serialization;
 using Dsam.Api.Endpoints;
 using Dsam.Api.Models;
 using Dsam.Api.Services;
@@ -16,13 +14,12 @@ public static class DsamApp
     {
         var builder = WebApplication.CreateBuilder(options);
 
-        // Allow uploads up to the asset limit (plus a little room for form overhead).
-        builder.WebHost.ConfigureKestrel(o => o.Limits.MaxRequestBodySize = AssetRules.MaxBytes + 1024 * 1024);
-        builder.Services.Configure<FormOptions>(o => o.MultipartBodyLengthLimit = AssetRules.MaxBytes + 1024 * 1024);
+        // Uploads may be as large as an asset, plus a little room for the form around it.
+        builder.WebHost.ConfigureKestrel(o => o.Limits.MaxRequestBodySize = AssetRules.MaxRequestBytes);
+        builder.Services.Configure<FormOptions>(o => o.MultipartBodyLengthLimit = AssetRules.MaxRequestBytes);
 
         // Enums go over the wire as "raster", "vector", ... so the frontend reads them easily.
-        builder.Services.ConfigureHttpJsonOptions(o =>
-            o.SerializerOptions.Converters.Add(new JsonStringEnumConverter(JsonNamingPolicy.CamelCase)));
+        builder.Services.ConfigureHttpJsonOptions(o => o.SerializerOptions.Converters.Add(JsonDefaults.EnumsAsCamelCase()));
 
         builder.Services.AddSingleton<IAssetStore, AssetStore>();
         builder.Services.AddSingleton<IFileConverter, ExternalToolConverter>();

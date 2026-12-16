@@ -1,5 +1,4 @@
 using System.Text.Json;
-using System.Text.Json.Serialization;
 using Dsam.Api.Models;
 
 namespace Dsam.Api.Services;
@@ -25,12 +24,14 @@ public sealed class AssetStore : IAssetStore
     private static readonly JsonSerializerOptions JsonOptions = new(JsonSerializerDefaults.Web)
     {
         WriteIndented = true,
-        Converters = { new JsonStringEnumConverter(JsonNamingPolicy.CamelCase) },
+        Converters = { JsonDefaults.EnumsAsCamelCase() },
     };
 
     private readonly string _filesDir;
     private readonly string _indexPath;
-    private readonly Dictionary<Guid, Asset> _assets = new();
+    private readonly Dictionary<Guid, Asset> _assets = [];
+
+    // One writer at a time: each change rewrites the index, and two rewrites must not interleave.
     private readonly SemaphoreSlim _gate = new(1, 1);
 
     public AssetStore(IConfiguration config, IWebHostEnvironment env)
@@ -49,39 +50,29 @@ public sealed class AssetStore : IAssetStore
     }
 
     public IReadOnlyList<Asset> List(AssetKind? kind) =>
-        _assets.Values
+        [.. _assets.Values
             .Where(a => kind is null || a.Kind == kind)
-            .OrderByDescending(a => a.UpdatedUtc)
-            .ToList();
+            .OrderByDescending(a => a.UpdatedUtc)];
 
     public Asset? Get(Guid id) => _assets.GetValueOrDefault(id);
 
     public string FilePath(Asset asset) => Path.Combine(_filesDir, asset.Id + asset.Extension);
 
-    public async Task<Asset> CreateAsync(string name, AssetKind kind, string extension, Stream content)
-    {
-        var now = DateTime.UtcNow;
-        var asset = new Asset(Guid.NewGuid(), name, kind, extension, 0, now, now);
-
-        await _gate.WaitAsync();
-        try
+    public Task<Asset> CreateAsync(string name, AssetKind kind, string extension, Stream content) =>
+        LockedAsync<Asset>(async () =>
         {
+            var now = DateTime.UtcNow;
+            var asset = new Asset(Guid.NewGuid(), name, kind, extension, 0, now, now);
+
             await WriteFileAsync(FilePath(asset), content);
             asset = asset with { Size = new FileInfo(FilePath(asset)).Length };
             _assets[asset.Id] = asset;
             await SaveIndexAsync();
             return asset;
-        }
-        finally
-        {
-            _gate.Release();
-        }
-    }
+        });
 
-    public async Task<Asset?> UpdateAsync(Guid id, string? name, string? extension, Stream? content)
-    {
-        await _gate.WaitAsync();
-        try
+    public Task<Asset?> UpdateAsync(Guid id, string? name, string? extension, Stream? content) =>
+        LockedAsync<Asset?>(async () =>
         {
             if (!_assets.TryGetValue(id, out var current))
                 return null;
@@ -95,6 +86,7 @@ public sealed class AssetStore : IAssetStore
 
             if (content is not null)
             {
+                // The extension may have changed, so the new bytes go to a new path and the old file is removed.
                 var oldPath = FilePath(current);
                 await WriteFileAsync(FilePath(updated), content);
                 if (!string.Equals(oldPath, FilePath(updated), StringComparison.OrdinalIgnoreCase) && File.Exists(oldPath))
@@ -105,17 +97,10 @@ public sealed class AssetStore : IAssetStore
             _assets[id] = updated;
             await SaveIndexAsync();
             return updated;
-        }
-        finally
-        {
-            _gate.Release();
-        }
-    }
+        });
 
-    public async Task<bool> DeleteAsync(Guid id)
-    {
-        await _gate.WaitAsync();
-        try
+    public Task<bool> DeleteAsync(Guid id) =>
+        LockedAsync<bool>(async () =>
         {
             if (!_assets.Remove(id, out var removed))
                 return false;
@@ -125,6 +110,15 @@ public sealed class AssetStore : IAssetStore
                 File.Delete(path);
             await SaveIndexAsync();
             return true;
+        });
+
+    /// <summary>Runs one change while holding the write gate, releasing it even if the change throws.</summary>
+    private async Task<T> LockedAsync<T>(Func<Task<T>> work)
+    {
+        await _gate.WaitAsync();
+        try
+        {
+            return await work();
         }
         finally
         {

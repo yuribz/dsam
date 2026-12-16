@@ -1,0 +1,35 @@
+# Top-most EditorConfig file: stops the search for further .editorconfig files.
+root = true
+
+[*]
+charset = utf-8
+end_of_line = lf
+insert_final_newline = true
+trim_trailing_whitespace = true
+indent_style = space
+
+[*.{ts,html,css,json}]
+indent_size = 2
+
+[*.cs]
+indent_size = 4
+
+# Namespaces: "namespace X;" at the top of the file, not braces around the whole file.
+csharp_style_namespace_declarations = file_scoped:suggestion
+
+# Files in Services/Conversion keep the namespace Dsam.Api.Services, so existing callers need no new using.
+dotnet_diagnostic.IDE0130.severity = none
+
+# Using directives: System first, then the rest.
+dotnet_sort_system_directives_first = true
+
+# Use "var" everywhere the type is clear from the right-hand side or obvious to a reader.
+csharp_style_var_for_built_in_types = true:suggestion
+csharp_style_var_when_type_is_apparent = true:suggestion
+csharp_style_var_elsewhere = true:suggestion
+
+# Expression-bodied members are allowed but not pushed: pick whichever reads better.
+csharp_style_expression_bodied_methods = true:silent
+csharp_style_expression_bodied_constructors = true:silent
+csharp_style_expression_bodied_properties = true:silent
+csharp_style_expression_bodied_accessors = true:silent

@@ -5,6 +5,8 @@ public static class AssetRules
 {
     public const long MaxBytes = 50 * 1024 * 1024;
 
+    public const long MaxRequestBytes = MaxBytes + 1024 * 1024; // room for form overhead
+
     private static readonly Dictionary<AssetKind, Dictionary<string, string>> Allowed = new()
     {
         [AssetKind.Raster] = new(StringComparer.OrdinalIgnoreCase)
