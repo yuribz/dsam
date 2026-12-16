@@ -31,6 +31,15 @@ npx ng serve
 
 Open http://localhost:4200.
 
+### Tests
+
+```bash
+dotnet test backend/Dsam.sln                       # API: store, rules, converters, endpoints
+cd frontend && npx ng test --watch=false --browsers=ChromeHeadless   # pure logic: paths, boolean ops, audio maths, SVG, flood fill
+```
+
+Karma needs Chrome or Chromium; point `CHROME_BIN` at it if it is not found.
+
 Saved assets live in `backend/Dsam.Api/data/` (`index.json` + `files/`). Delete that folder to start fresh.
 
 ## Docker
@@ -71,6 +80,9 @@ dotnet publish backend/Dsam.Desktop -c Release -r linux-x64 --self-contained -o 
 
 ## What each mode does
 
+Every editor has the same layout: a menu bar (File, the editor's own menus, Settings), a ribbon with the
+options for the current tool, a toolbox on the left where the editor has tools, and a `?` cheat sheet.
+
 **Raster** (`B` brush, `P` pencil, `E` eraser, `U` shapes, `G` fill, `I` eyedropper, `M` select)
 - Brushes: round, soft, spray, marker (`1`–`4`, or press `B` again to cycle). Pencil is hard-edged, no anti-aliasing.
 - Shapes: line, rectangle, ellipse; outline, fill or both. `Shift` constrains. `U` again cycles.
@@ -81,7 +93,7 @@ dotnet publish backend/Dsam.Desktop -c Release -r linux-x64 --self-contained -o 
   Right mouse button draws with the secondary colour.
 - Rectangular selection: drag to move, `Ctrl+C/X/V`, `Delete`, `Ctrl+A`, `Enter` drops, `Esc` deselects.
   Pasting an image from another app works too.
-- `Ctrl+Z` / `Ctrl+Shift+Z`, `[` and `]` change brush size. `?` or the Keys button shows the cheat sheet.
+- `Ctrl+Z` / `Ctrl+Shift+Z`, `[` and `]` change brush size. `?` or Settings → Keyboard shortcuts shows the cheat sheet.
 
 - Export: PNG, JPEG, WebP, BMP, GIF. JPEG and BMP have no transparency, so they are flattened onto white.
 
@@ -89,17 +101,19 @@ dotnet publish backend/Dsam.Desktop -c Release -r linux-x64 --self-contained -o 
 - Export: SVG as is, or PNG, JPEG, WebP, BMP, GIF at 1×, 2× or 4× size.
 
 **Audio**: tracks on a shared timeline.
-- Record, add a file, or add a saved audio asset: each becomes its own track.
+- Record (`R`), add a file, or add a saved audio asset (Track menu): each becomes its own track.
 - Per track: name, volume, mute, solo, start time. Drag on the waveform to select a range.
-- Edit the selected track: trim to selection, cut selection, pitch (semitones), speed (%), loudness (dB), normalize.
+- Edit the selected track (Edit menu): trim to selection (`T`), cut selection (`Delete`), normalize.
+  Effects in the ribbon: pitch (semitones), speed (%), loudness (dB), then Apply.
   Pitch and speed are independent (SoundTouch). `Space` plays, `Ctrl+Z` undoes.
 - Saving mixes all audible tracks into one 16-bit stereo **WAV** (about 10 MB per minute).
 - Export the same mix as WAV, Ogg Vorbis, Opus, FLAC or MP3.
 
-**3D**: primitives, move/rotate/scale gizmo (`W`/`E`/`R`).
-- Properties panel: name, position, rotation (degrees), scale (optionally proportional).
+**3D**: primitives (Add menu), move/rotate/scale gizmo (`W`/`E`/`R`, the toolbox).
+- Properties panel: name, position, rotation (degrees), scale. "Keep scale proportional" is in the ribbon for Scale.
+- The colour strip sets the colour of the selection and of new objects.
 - `Ctrl+C` / `Ctrl+V` / `Ctrl+D` copy, paste, duplicate. `Delete` removes.
-- Lights for previewing only (never exported): ambient on/off, sun on/off, shadows, movable point lights.
+- Lights for previewing only (never exported): ambient, sun and shadows in the View menu; point lights from Add.
 - Export: GLB and glTF, plus FBX, OBJ, STL, PLY and Collada.
 
 ## Export formats
@@ -129,34 +143,77 @@ Work happens in the browser wherever possible; the server is only used for forma
 backend/Dsam.Api/
   Program.cs                    web server entry point
   DsamApp.cs                    app setup: DI, JSON options, routes (shared with the desktop app)
+  JsonDefaults.cs               enums as camelCase strings, for the API and index.json
   Models/Asset.cs               Asset record + AssetKind enum
-  Models/AssetRules.cs          allowed extensions and MIME types per kind
+  Models/AssetRules.cs          allowed extensions and MIME types per kind, size limits
   Services/AssetStore.cs        storage: in-memory index saved to JSON, bytes on disk
-  Services/FileConverter.cs     converter specs (model/image/audio) + the one process runner
+  Services/Conversion/          converting files with command-line tools
+    ConverterSpecs.cs             every supported format, as data (add formats here)
+    ConverterSpec.cs              the types those specs are made of
+    ExternalToolConverter.cs      checks a request and runs one conversion
+    ToolLocator.cs                finds which tools are installed (probed once)
+    ProcessRunner.cs              runs a program: no shell, with a timeout
   Endpoints/AssetEndpoints.cs   /api/assets routes
   Endpoints/ConvertEndpoints.cs /api/convert routes
+  Endpoints/UploadRules.cs      upload checks shared by both
+  Endpoints/ApiErrors.cs        the { "error": "..." } reply the frontend reads
+
+backend/Dsam.Api.Tests/         xUnit tests for the API
 
 backend/Dsam.Desktop/
   Program.cs                    starts the server and opens the window
+  DesktopEndpoints.cs           /api/desktop/download
   LocalGuard.cs                 lets only that window use the server
   Downloads.cs                  writes exports to the Downloads folder
 
 frontend/src/app/
-  core/asset.service.ts         all HTTP calls to the API
-  core/errors.ts, download.ts   error text from API replies; save-a-blob helper
-  shared/editor-frame.component.ts  layout for every editor: library drawer and status line
-  shared/library.component.ts       list of saved assets of one kind
-  shared/file-menu.component.ts     File menu of every editor (new, open, save, export)
-  shared/dialog.component.ts        the app's own pop-ups (no alert / confirm / prompt)
-  shared/color.ts, color-bar.component.ts   colour maths and the toolbar colour strip
-  raster/   raster-engine.ts (all canvas logic, no Angular) + the editor component
-  vector/   pen/line/rect/ellipse as SVG
-  audio/    audio-engine.ts (pure functions: trim, pitch, mix, WAV) + the editor component
-  model/    model-scene.ts (all Three.js logic) + the editor component
+  core/                         no UI
+    editor-document.ts            open / save / export / unsaved changes, for every editor
+    asset.service.ts              all HTTP calls to the API
+    history.ts, keyboard.ts, menu-state.ts, export-formats.ts   small shared helpers
+    unsaved.ts, dialog.ts, errors.ts, download.ts, image-export.ts
+  shared/                       UI pieces every editor uses
+    editor-frame                  library drawer, tool area and status line
+    file-menu, menu               the menu bar's menus
+    toolbox, shortcut-help        tool column and the ? cheat sheet
+    color-bar (+ color.ts)        the colour strip
+    library, dialog, icon, zoom.directive
+  raster/   raster-engine.ts (canvas logic), selection.ts, flood-fill.ts, raster-tools.ts, the component
+  vector/   shape.ts, svg-format.ts, node-editing.ts, path.ts, boolean.ts, vector-tools.ts, the component
+  audio/    audio-engine.ts (pure maths: trim, pitch, mix, WAV), playback.ts, recorder.ts, the component
+  model/    model-scene.ts (all Three.js logic), model-tools.ts, the component
 ```
 
-The engines (`raster-engine.ts`, `audio-engine.ts`, `model-scene.ts`) hold the logic and know nothing about
-Angular components, which keeps the components small and the logic easy to test.
+Each component has its `.ts`, `.html` and `.css` files side by side.
+
+## Code conventions
+
+- **Logic outside components.** Geometry, file formats, audio maths and canvas work live in plain `.ts` files
+  with no Angular imports, so they can be read and tested on their own (`*.spec.ts` beside them).
+  A component only connects that logic to the screen.
+- **One job per file.** If a file needs a "and also" to describe it, split it.
+- **Tables, not branches.** Tools, shortcuts, menus' formats and converter formats are lists of data
+  (`*-tools.ts`, `ConverterSpecs.cs`). Adding one is adding a line.
+- **Full-word names** (`selection`, `key`, `drag`); short names only for coordinates and loop indexes.
+- **Comments say why**, not what. Every exported function and type has a one-line doc comment.
+- Formatting follows `.editorconfig` (`dotnet format` for C#).
+
+### Adding an editor
+
+1. Make `frontend/src/app/<name>/` with the engine (plain `.ts`) and the component.
+2. In the component, create `readonly doc = new EditorDocument({...})` with the adapter for your format
+   (see `core/editor-document.ts`), and call `doc.markSaved()` once the empty document is ready.
+3. Copy the layout of an existing editor: `<app-editor-frame [doc]="doc">`, `<app-file-menu>`, your `<app-menu>`s,
+   the ribbon, `<app-toolbox>` and `<app-shortcut-help>`; put the tool and shortcut tables in `<name>-tools.ts`.
+4. Add a route with `canDeactivate: [warnUnsaved]` in `app.routes.ts`, and a link in `app.component.html`.
+5. Backend: add the kind to `AssetKind` and its file types to `AssetRules`.
+
+### Adding an export format
+
+- **Made in the browser:** add it to the editor's export list and handle it in the adapter's `exportFile`.
+- **Made by the server:** add a line to the right spec in `ConverterSpecs.cs` (and a test in
+  `ConverterSpecsTests.cs`), then list it in the editor with `server: true`. It is greyed out wherever the tool
+  is not installed.
 
 ## API
 
@@ -180,12 +237,12 @@ and at most two run at once. Images over 16000 px per side or 256 MB of memory a
 - Raster selection is rectangular only. No zoom, layers or opacity yet. Flood fill replaces pixels with the opaque colour (no anti-aliased edge blending).
 - FBX export goes through Assimp and was only tested on primitives (no textures or animation).
 - GIF export is a single still frame with a 256-colour palette. BMP and JPEG are flattened onto white.
-- The colour strip is used by the raster and vector editors. 3D still uses the browser's colour picker.
+- The 3D editor has no undo yet.
 
 ## Next steps (ideas for tweaking)
 
 - Swap `AssetStore` for SQLite + EF Core once the model settles.
-- Add tests: xUnit for the API, unit tests for the engines.
+- More tests: the editor components themselves (today only the pure logic is tested).
 - Raster: opacity, layers, zoom. Vector: resize/rotate handles.
 - Audio: fades, reverse, zoom, MP3 export.
 - 3D: materials panel, import of OBJ/FBX, saving the light setup.
