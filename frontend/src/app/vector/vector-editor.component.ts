@@ -1,31 +1,52 @@
+import { firstValueFrom } from 'rxjs';
 import { Component, ElementRef, HostListener, OnInit, computed, inject, signal, viewChild } from '@angular/core';
 import { FormsModule } from '@angular/forms';
 import { Asset, AssetService } from '../core/asset.service';
 import { downloadBlob, safeFileName } from '../core/download';
 import { describeError } from '../core/errors';
+import { UnsavedWork, saveTarget } from '../core/unsaved';
 import { exportImage, rasterizeSvg } from '../core/image-export';
-import { ColorPanelComponent } from '../shared/color-panel.component';
+import { ColorBarComponent } from '../shared/color-bar.component';
 import { EditorFrameComponent } from '../shared/editor-frame.component';
-import { ExportFormat, ExportMenuComponent, IMAGE_EXPORTS } from '../shared/export-menu.component';
+import { ExportFormat, FileMenuComponent, IMAGE_EXPORTS } from '../shared/file-menu.component';
 import { IconComponent } from '../shared/icon.component';
 import { ZoomDirective } from '../shared/zoom.directive';
 import { BooleanOp, Point, Region, booleanOp } from './boolean';
+import {
+  PathNode, Subpath, corners, ellipseSubpath, flatten, parsePathD, pathD, smoothNode, translateSubs,
+} from './path';
 
 /**
  * One object on the canvas. Pen uses all points; line, rect and ellipse use the first two as
- * corners; path (the result of a boolean operation) uses `rings`, filled even-odd.
+ * corners; path (the result of a boolean operation) uses `rings`, filled even-odd; bezier (drawn
+ * with the curve tool, or any shape after its nodes were edited) uses `subs`.
  */
 interface Shape {
-  kind: 'pen' | 'line' | 'rect' | 'ellipse' | 'path';
+  kind: 'pen' | 'line' | 'rect' | 'ellipse' | 'path' | 'bezier';
   pts: Point[];
   rings?: Region;
+  subs?: Subpath[];
   stroke: string;
   fill: string | null;
   width: number;
 }
 
-type Tool = 'builder' | 'pen' | 'line' | 'rect' | 'ellipse' | 'eraser';
-type DrawTool = Exclude<Tool, 'builder' | 'eraser'>;
+type Tool = 'select' | 'node' | 'builder' | 'curve' | 'pen' | 'line' | 'rect' | 'ellipse' | 'eraser';
+type DrawTool = 'pen' | 'line' | 'rect' | 'ellipse';
+
+/** Tools that keep the shape selection when you switch between them. */
+const SELECTING: Tool[] = ['select', 'node', 'builder'];
+
+/** A pointer drag in progress with the select, node or curve tool. */
+type Drag =
+  | { type: 'shapes'; from: Point; before: Shape[]; moved: boolean }
+  | { type: 'nodes'; from: Point; before: Shape[]; moved: boolean }
+  | { type: 'handle'; from: Point; before: Shape[]; moved: boolean; key: string; side: 'in' | 'out'; mirror: boolean }
+  | { type: 'marquee'; from: Point; add: boolean }
+  | { type: 'curve'; from: Point; index: number };
+
+const nodeKey = (shape: number, sub: number, node: number) => `${shape},${sub},${node}`;
+const parseKey = (key: string) => key.split(',').map(Number) as [number, number, number];
 
 const W = 800;
 const H = 600;
@@ -35,45 +56,73 @@ const ELLIPSE_STEPS = 128;
 const isTyping = (t: EventTarget | null) =>
   t instanceof HTMLInputElement || t instanceof HTMLTextAreaElement || t instanceof HTMLSelectElement;
 
+function moveNode(n: PathNode, dx: number, dy: number): PathNode {
+  return translateSubs([{ closed: false, nodes: [n] }], dx, dy)[0].nodes[0];
+}
+
+function translateShape(s: Shape, dx: number, dy: number): Shape {
+  const move = (p: Point) => ({ x: p.x + dx, y: p.y + dy });
+  return {
+    ...s,
+    pts: s.pts.map(move),
+    rings: s.rings?.map(r => r.map(move)),
+    subs: s.subs && translateSubs(s.subs, dx, dy),
+  };
+}
+
+function asBezier(s: Shape, subs: Subpath[]): Shape {
+  return { kind: 'bezier', pts: [], subs, stroke: s.stroke, fill: s.fill, width: s.width };
+}
+
+/** Both handles present and pointing opposite ways. */
+function isSmooth(n: PathNode): boolean {
+  if (!n.in || !n.out) return false;
+  const a = Math.atan2(n.in.y - n.y, n.in.x - n.x);
+  const b = Math.atan2(n.out.y - n.y, n.out.x - n.x);
+  return Math.abs(Math.abs(a - b) - Math.PI) < 0.02;
+}
+
+/** Points along each subpath, including ones too short to enclose an area. */
+function flattenOpen(subs: Subpath[]): Point[][] {
+  return subs.map(sub => flatten([sub])?.flat() ?? sub.nodes);
+}
+
 @Component({
   selector: 'app-vector-editor',
-  imports: [FormsModule, EditorFrameComponent, ExportMenuComponent, ColorPanelComponent, IconComponent, ZoomDirective],
+  imports: [FormsModule, EditorFrameComponent, FileMenuComponent, ColorBarComponent, IconComponent, ZoomDirective],
   template: `
     <app-editor-frame
+      #frame
       [kind]="'vector'"
       [current]="current()"
       [status]="status()"
-      (save)="save($event)"
-      (nameChange)="docName.set($event)"
-      (newDoc)="newDoc()"
       (open)="openAsset($event)"
       (deleted)="onDeleted($event)">
-
-      <app-export-menu bar [formats]="exportFormats" [serverFormats]="serverFormats()" (exportAs)="exportAs($event)">
-        <label title="Pixel size of PNG/JPEG/WebP/BMP/GIF exports. SVG is always resolution-independent.">Scale
-          <select [value]="scale()" (change)="scale.set(+$any($event.target).value)">
-            <option value="1">1× ({{ W }}×{{ H }})</option>
-            <option value="2">2×</option>
-            <option value="4">4×</option>
-          </select>
-        </label>
-      </app-export-menu>
 
       <div tools class="topstack">
         <div class="menubar">
           <div class="menus">
-            @if (openMenu()) {
+            @if (openMenu() && openMenu() !== 'File') {
               <div class="menu-backdrop" (click)="closeMenu()"></div>
             }
+            <app-file-menu [formats]="exportFormats" [serverFormats]="serverFormats()"
+                           newLabel="New drawing" [open]="openMenu() === 'File'" (openChange)="openMenu.set($event ? 'File' : null)"
+                           (newDoc)="newDoc()" (library)="frame.libraryOpen.set(true)"
+                           (save)="save()" (saveAs)="save(true)" (exportAs)="exportAs($event)">
+              <label exportOption class="menu-item" title="Pixel size of PNG/JPEG/WebP/BMP/GIF exports. SVG is always resolution-independent.">Export scale
+                <select [value]="scale()" (change)="scale.set(+$any($event.target).value)">
+                  <option value="1" [selected]="scale() === 1">1× ({{ W }}×{{ H }})</option>
+                  <option value="2" [selected]="scale() === 2">2×</option>
+                  <option value="4" [selected]="scale() === 4">4×</option>
+                </select>
+              </label>
+            </app-file-menu>
             @for (m of menus; track m) {
               <div class="menu-wrap">
                 <button [class.on]="openMenu() === m" [attr.aria-expanded]="openMenu() === m" (click)="toggleMenu(m)">{{ m }}</button>
                 @if (openMenu() === m) {
                   <div class="menu-pop" role="menu">
                     @switch (m) {
-                      @case ('File') {
-                        <button class="menu-item" (click)="newDoc(); closeMenu()">New drawing</button>
-                      }
                       @case ('Object') {
                         @for (o of booleanOps; track o.id) {
                           <button class="menu-item" [disabled]="selected().length < 2" (click)="combine(o.id); closeMenu()">{{ o.label }}</button>
@@ -105,36 +154,51 @@ const isTyping = (t: EventTarget | null) =>
           </button>
         </div>
 
-        <div class="props" aria-label="Tool properties">
-          <span class="props-title">{{ toolLabel() }}</span>
+        <div class="ribbon">
+          <app-color-bar primaryLabel="Stroke" secondaryLabel="Fill"
+                         [primary]="stroke()" (primaryChange)="stroke.set($event)"
+                         [secondary]="fill()" (secondaryChange)="fill.set($event); useFill = true"
+                         [(active)]="activeColor" />
+          <div class="props" aria-label="Tool properties">
+            <span class="props-title">{{ toolLabel() }}</span>
 
-          @if (tool() === 'builder') {
-            <div class="opts-group">
-              @for (o of booleanOps; track o.id) {
-                <button [disabled]="selected().length < 2" [title]="o.hint" (click)="combine(o.id)">{{ o.label }}</button>
+            @if (tool() === 'select') {
+              <span class="muted">
+                {{ selected().length ? selected().length + ' selected. Drag to move.' : 'Click or drag a box to select. Shift adds.' }}
+              </span>
+            } @else if (tool() === 'node') {
+              <div class="opts-group">
+                <button [disabled]="!selectedNodes().length" title="Give the selected nodes curve handles" (click)="setSmooth(true)">Smooth</button>
+                <button [disabled]="!selectedNodes().length" title="Remove the selected nodes’ curve handles" (click)="setSmooth(false)">Corner</button>
+                <button [disabled]="!selectedNodes().length" title="Delete the selected nodes (Del)" (click)="deleteNodes()">Delete</button>
+              </div>
+              <span class="muted">
+                {{ !selected().length ? 'Click a shape to see its nodes' : selectedNodes().length ? selectedNodes().length + ' nodes selected' : 'Click or drag a box to select nodes' }}
+              </span>
+            } @else if (tool() === 'builder') {
+              <div class="opts-group">
+                @for (o of booleanOps; track o.id) {
+                  <button [disabled]="selected().length < 2" [title]="o.hint" (click)="combine(o.id)">{{ o.label }}</button>
+                }
+              </div>
+              <span class="muted">
+                {{ selected().length ? selected().length + ' selected' : 'Click shapes to select them' }}
+              </span>
+            } @else if (tool() === 'eraser') {
+              <span class="muted">Click a shape to delete it</span>
+            } @else {
+              @if (tool() === 'rect' || tool() === 'ellipse' || tool() === 'curve') {
+                <label><input type="checkbox" [(ngModel)]="useFill" /> Fill</label>
               }
-            </div>
-            <span class="muted">
-              {{ selected().length ? selected().length + ' selected' : 'Click shapes to select them' }}
-            </span>
-          } @else if (tool() === 'eraser') {
-            <span class="muted">Click a shape to delete it</span>
-          } @else {
-            <button class="swatch-btn" [class.on]="activeColor() === 'primary'" (click)="activeColor.set('primary')">
-              <span class="swatch" [style.background]="stroke()"></span>Stroke
-            </button>
-            @if (tool() === 'rect' || tool() === 'ellipse') {
-              <label><input type="checkbox" [(ngModel)]="useFill" /> Fill</label>
-              <button class="swatch-btn" [class.on]="activeColor() === 'secondary'" [disabled]="!useFill"
-                      (click)="activeColor.set('secondary')">
-                <span class="swatch" [style.background]="fill()"></span>Fill colour
-              </button>
+              <label class="opts-row">Width
+                <input type="range" min="1" max="40" [(ngModel)]="width" />
+                <span class="val">{{ width }}</span>
+              </label>
+              @if (tool() === 'curve') {
+                <span class="muted">Click: corner. Drag: curve. Click the first point to close, Enter to finish.</span>
+              }
             }
-            <label class="opts-row">Width
-              <input type="range" min="1" max="40" [(ngModel)]="width" />
-              <span class="val">{{ width }}</span>
-            </label>
-          }
+          </div>
         </div>
       </div>
 
@@ -159,7 +223,7 @@ const isTyping = (t: EventTarget | null) =>
             (pointermove)="move($event)"
             (pointerup)="up()"
             (pointercancel)="up()">
-            <rect width="100%" height="100%" fill="#5e5e6e" />
+            <rect width="100%" height="100%" fill="#5e5e6e" pointer-events="none" />
             @for (s of drawn(); track $index; let i = $index) {
               @switch (s.kind) {
                 @case ('pen') {
@@ -191,6 +255,13 @@ const isTyping = (t: EventTarget | null) =>
                            [attr.data-erasable]="clickable(i)"
                            (pointerdown)="shapeDown($event, i)" />
                 }
+                @case ('bezier') {
+                  <path [attr.d]="bezierD(s)" [attr.stroke]="s.stroke" [attr.stroke-width]="s.width"
+                        [attr.fill]="s.fill ?? 'none'" fill-rule="evenodd" stroke-linecap="round" stroke-linejoin="round"
+                        [attr.pointer-events]="hitArea()"
+                        [attr.data-erasable]="clickable(i)"
+                        (pointerdown)="shapeDown($event, i)" />
+                }
                 @case ('path') {
                   <path [attr.d]="ringsD(s.rings!)" [attr.stroke]="s.stroke" [attr.stroke-width]="s.width"
                         [attr.fill]="s.fill ?? 'none'" fill-rule="evenodd" stroke-linecap="round" stroke-linejoin="round"
@@ -201,25 +272,66 @@ const isTyping = (t: EventTarget | null) =>
               }
             }
 
-            <!-- Selection outlines. The lowest one (the base for Subtract) is drawn in orange. -->
+            <!-- Invisible copies that catch the pointer, widened so thin strokes are easy to hit. -->
+            @if (tool() === 'select' || tool() === 'node') {
+              @for (s of shapes(); track $index; let i = $index) {
+                <path class="hit" [attr.data-hit]="i" [attr.d]="shapeD(s)" stroke="transparent"
+                      [attr.stroke-width]="hitWidth(s, zoom.level())" [attr.fill]="s.fill ? 'transparent' : 'none'"
+                      fill-rule="evenodd" stroke-linecap="round" stroke-linejoin="round" />
+              }
+            }
+
+            <!-- Selection outlines. In the builder, the lowest one (the base for Subtract) is orange. -->
             @for (d of outlines(); track $index; let first = $first) {
-              <path [attr.d]="d" fill="none" [attr.stroke]="first ? '#f08c00' : '#3b6cf6'" stroke-width="2"
-                    stroke-dasharray="6 4" vector-effect="non-scaling-stroke" pointer-events="none" />
+              <path [attr.d]="d" fill="none" [attr.stroke]="first && tool() === 'builder' ? '#f08c00' : '#3b6cf6'" stroke-width="2"
+                    [attr.stroke-dasharray]="tool() === 'node' ? null : '6 4'" vector-effect="non-scaling-stroke" pointer-events="none" />
+            }
+
+            @if (tool() === 'node') {
+              @for (n of nodeViews(); track n.key) {
+                @for (h of n.handles; track h.side) {
+                  <line [attr.x1]="n.x" [attr.y1]="n.y" [attr.x2]="h.x" [attr.y2]="h.y" stroke="#3b6cf6"
+                        stroke-width="1" vector-effect="non-scaling-stroke" pointer-events="none" />
+                  <circle class="grip" [attr.data-handle]="n.key + ',' + h.side" [attr.cx]="h.x" [attr.cy]="h.y"
+                          [attr.r]="4 / zoom.level()" fill="#fff" stroke="#3b6cf6" stroke-width="1.5" vector-effect="non-scaling-stroke" />
+                }
+              }
+              @for (n of nodeViews(); track n.key) {
+                <rect class="grip" [attr.data-node]="n.key" [attr.x]="n.x - 4.5 / zoom.level()" [attr.y]="n.y - 4.5 / zoom.level()"
+                      [attr.width]="9 / zoom.level()" [attr.height]="9 / zoom.level()" [attr.fill]="n.on ? '#3b6cf6' : '#fff'"
+                      stroke="#3b6cf6" stroke-width="1.5" vector-effect="non-scaling-stroke" />
+              }
+            }
+
+            @if (curve(); as c) {
+              <path [attr.d]="curvePreview()" fill="none" [attr.stroke]="stroke()" [attr.stroke-width]="width"
+                    stroke-linecap="round" stroke-linejoin="round" pointer-events="none" />
+              @for (n of c; track $index) {
+                @if (n.out) {
+                  <line [attr.x1]="n.in!.x" [attr.y1]="n.in!.y" [attr.x2]="n.out.x" [attr.y2]="n.out.y" stroke="#3b6cf6"
+                        stroke-width="1" vector-effect="non-scaling-stroke" pointer-events="none" />
+                }
+                <rect [attr.x]="n.x - 4 / zoom.level()" [attr.y]="n.y - 4 / zoom.level()" pointer-events="none"
+                      [attr.width]="8 / zoom.level()" [attr.height]="8 / zoom.level()" [attr.fill]="$first ? '#f08c00' : '#fff'"
+                      stroke="#3b6cf6" stroke-width="1.5" vector-effect="non-scaling-stroke" />
+              }
+            }
+
+            @if (marquee(); as m) {
+              <rect [attr.x]="m.x" [attr.y]="m.y" [attr.width]="m.w" [attr.height]="m.h" fill="#3b6cf6" fill-opacity="0.08"
+                    stroke="#3b6cf6" stroke-width="1" vector-effect="non-scaling-stroke" pointer-events="none" />
             }
           </svg>
         </div>
-
-        <app-color-panel
-          [primary]="stroke()" (primaryChange)="stroke.set($event)"
-          [secondary]="fill()" (secondaryChange)="fill.set($event); useFill = true"
-          [(active)]="activeColor"
-          [bottom]="16" />
 
         @if (showHelp()) {
           <div class="help">
             <strong>Shortcuts</strong>
             <dl>
-              <dt>V</dt><dd>Shape builder</dd>
+              <dt>V</dt><dd>Select and move shapes</dd>
+              <dt>A</dt><dd>Edit nodes</dd>
+              <dt>B</dt><dd>Shape builder</dd>
+              <dt>C</dt><dd>Bezier curve (Enter finishes, Esc cancels)</dd>
               <dt>P</dt><dd>Pen</dd>
               <dt>L</dt><dd>Line</dd>
               <dt>R</dt><dd>Rectangle</dd>
@@ -228,7 +340,10 @@ const isTyping = (t: EventTarget | null) =>
               <dt>X</dt><dd>Swap stroke and fill colors</dd>
               <dt>D</dt><dd>Default colors</dd>
               <dt>Ctrl+Z / Ctrl+Shift+Z</dt><dd>Undo / redo</dd>
-              <dt>Ctrl+A</dt><dd>Select all closed shapes</dd>
+              <dt>Ctrl+A</dt><dd>Select all shapes (or all nodes)</dd>
+              <dt>Shift+click</dt><dd>Add to or remove from the selection</dd>
+              <dt>Arrows</dt><dd>Nudge the selection (Shift: by 10)</dd>
+              <dt>Alt+drag handle</dt><dd>Move one curve handle on its own</dd>
               <dt>Wheel</dt><dd>Zoom at the cursor</dd>
               <dt>Middle / Space+drag</dt><dd>Pan</dd>
               <dt>Delete</dt><dd>Delete selection</dd>
@@ -240,14 +355,18 @@ const isTyping = (t: EventTarget | null) =>
     </app-editor-frame>
   `,
 })
-export class VectorEditorComponent implements OnInit {
+export class VectorEditorComponent implements OnInit , UnsavedWork{
   private api = inject(AssetService);
   private svgRef = viewChild.required<ElementRef<SVGSVGElement>>('svg');
+  private zoomRef = viewChild.required(ZoomDirective);
 
   readonly W = W;
   readonly H = H;
   readonly tools: { id: Tool; label: string; key: string; icon: string }[] = [
-    { id: 'builder', label: 'Shape builder', key: 'V', icon: 'builder' },
+    { id: 'select', label: 'Select', key: 'V', icon: 'pointer' },
+    { id: 'node', label: 'Edit nodes', key: 'A', icon: 'node' },
+    { id: 'builder', label: 'Shape builder', key: 'B', icon: 'builder' },
+    { id: 'curve', label: 'Bezier curve', key: 'C', icon: 'curve' },
     { id: 'pen', label: 'Pen', key: 'P', icon: 'pencil' },
     { id: 'line', label: 'Line', key: 'L', icon: 'line' },
     { id: 'rect', label: 'Rectangle', key: 'R', icon: 'rect' },
@@ -260,7 +379,7 @@ export class VectorEditorComponent implements OnInit {
     { id: 'intersect', label: 'Intersect', hint: 'Keep only where all selected shapes overlap' },
     { id: 'exclude', label: 'Exclude', hint: 'Keep everything except the overlaps' },
   ];
-  readonly menus = ['File', 'Object', 'Selection', 'Settings'] as const;
+  readonly menus = ['Object', 'Selection', 'Settings'] as const;
 
   current = signal<Asset | null>(null);
   status = signal('');
@@ -285,8 +404,35 @@ export class VectorEditorComponent implements OnInit {
   });
   readonly outlines = computed(() => {
     const shapes = this.shapes();
-    return this.selected().map(i => this.ringsD(this.region(shapes[i])!));
+    return this.selected().map(i => this.shapeD(shapes[i]));
   });
+
+  /** Keys of the selected nodes, as made by `nodeKey`. */
+  selectedNodes = signal<string[]>([]);
+  /** Nodes of the selected shapes, with the handles of the selected ones. */
+  readonly nodeViews = computed(() => {
+    const shapes = this.shapes();
+    const on = new Set(this.selectedNodes());
+    return this.selected().flatMap(s => this.subsOf(shapes[s]).flatMap((sub, j) => sub.nodes.map((n, k) => {
+      const key = nodeKey(s, j, k);
+      const handles = on.has(key)
+        ? (['in', 'out'] as const).flatMap(side => (n[side] ? [{ side, ...n[side]! }] : []))
+        : [];
+      return { key, x: n.x, y: n.y, on: on.has(key), handles };
+    })));
+  });
+
+  /** Nodes placed so far with the curve tool. */
+  curve = signal<PathNode[] | null>(null);
+  private hover = signal<Point | null>(null);
+  readonly curvePreview = computed(() => {
+    const nodes = this.curve();
+    if (!nodes) return '';
+    const h = this.hover();
+    return pathD([{ closed: false, nodes: h ? [...nodes, { ...h }] : nodes }]);
+  });
+  marquee = signal<{ x: number; y: number; w: number; h: number } | null>(null);
+  private drag: Drag | null = null;
 
   stroke = signal('#1d2330');
   fill = signal('#ffd166');
@@ -298,12 +444,17 @@ export class VectorEditorComponent implements OnInit {
   // --- drawing ---------------------------------------------------------------
 
   setTool(t: Tool) {
+    this.endDrag();
+    this.finishCurve();
     this.tool.set(t);
-    if (t !== 'builder') this.deselect();
+    if (!SELECTING.includes(t)) this.deselect();
+    this.selectedNodes.set([]);
   }
 
   down(e: PointerEvent) {
+    if (e.button !== 0 || this.drag || this.draft()) return;
     const tool = this.tool();
+    const p = this.point(e);
     if (tool === 'builder') {
       // Clicks on shapes are handled by shapeDown; this is a click on empty canvas.
       if (e.target === this.svgRef().nativeElement) this.deselect();
@@ -311,8 +462,11 @@ export class VectorEditorComponent implements OnInit {
     }
     if (tool === 'eraser') return;
 
-    const p = this.point(e);
     this.svgRef().nativeElement.setPointerCapture(e.pointerId);
+    if (tool === 'select') return this.selectDown(e, p);
+    if (tool === 'node') return this.nodeDown(e, p);
+    if (tool === 'curve') return this.curveDown(p);
+
     this.draft.set({
       kind: tool as DrawTool,
       pts: [p, p],
@@ -323,14 +477,17 @@ export class VectorEditorComponent implements OnInit {
   }
 
   move(e: PointerEvent) {
+    const p = this.point(e);
+    if (this.curve()) this.hover.set(this.drag ? null : p);
+    if (this.drag) return this.dragTo(e, p);
     const d = this.draft();
     if (!d) return;
-    const p = this.point(e);
     const pts = d.kind === 'pen' ? [...d.pts, p] : [d.pts[0], p];
     this.draft.set({ ...d, pts });
   }
 
   up() {
+    if (this.drag) return this.endDrag();
     const d = this.draft();
     if (!d) return;
     this.draft.set(null);
@@ -341,6 +498,7 @@ export class VectorEditorComponent implements OnInit {
   }
 
   shapeDown(e: PointerEvent, index: number) {
+    if (e.button !== 0) return;
     if (this.tool() === 'eraser') {
       e.stopPropagation();
       this.commit(this.shapes().filter((_, i) => i !== index));
@@ -350,10 +508,252 @@ export class VectorEditorComponent implements OnInit {
         this.status.set('Only closed shapes can be combined');
         return;
       }
-      this.selected.update(sel =>
-        sel.includes(index) ? sel.filter(i => i !== index) : [...sel, index].sort((a, b) => a - b),
-      );
+      this.toggleSelected(index);
     }
+  }
+
+  // --- select and node tools ---------------------------------------------------
+
+  private toggleSelected(index: number) {
+    this.selectedNodes.set([]);
+    this.selected.update(sel =>
+      sel.includes(index) ? sel.filter(i => i !== index) : [...sel, index].sort((a, b) => a - b),
+    );
+  }
+
+  private selectDown(e: PointerEvent, p: Point) {
+    const hit = (e.target as Element).getAttribute('data-hit');
+    if (hit === null) {
+      if (!e.shiftKey) this.deselect();
+      this.drag = { type: 'marquee', from: p, add: e.shiftKey };
+      return;
+    }
+    const index = +hit;
+    if (e.shiftKey) return this.toggleSelected(index);
+    if (!this.selected().includes(index)) this.selected.set([index]);
+    this.drag = { type: 'shapes', from: p, before: this.shapes(), moved: false };
+  }
+
+  private nodeDown(e: PointerEvent, p: Point) {
+    const el = e.target as Element;
+    const handle = el.getAttribute('data-handle');
+    if (handle) {
+      const parts = handle.split(',');
+      const side = parts.pop() as 'in' | 'out';
+      const key = parts.join(',');
+      const [s, j, k] = parseKey(key);
+      const n = this.subsOf(this.shapes()[s])[j].nodes[k];
+      this.drag = { type: 'handle', from: p, before: this.shapes(), moved: false, key, side, mirror: isSmooth(n) };
+      return;
+    }
+    const key = el.getAttribute('data-node');
+    if (key) {
+      if (e.shiftKey) {
+        this.selectedNodes.update(sel => (sel.includes(key) ? sel.filter(x => x !== key) : [...sel, key]));
+        return;
+      }
+      if (!this.selectedNodes().includes(key)) this.selectedNodes.set([key]);
+      this.drag = { type: 'nodes', from: p, before: this.shapes(), moved: false };
+      return;
+    }
+    const hit = el.getAttribute('data-hit');
+    if (hit !== null) {
+      if (e.shiftKey) return this.toggleSelected(+hit);
+      if (!this.selected().includes(+hit)) {
+        this.selected.set([+hit]);
+        this.selectedNodes.set([]);
+      }
+      return;
+    }
+    if (!e.shiftKey) this.selectedNodes.set([]);
+    this.drag = { type: 'marquee', from: p, add: e.shiftKey };
+  }
+
+  private dragTo(e: PointerEvent, p: Point) {
+    const g = this.drag!;
+    if (g.type === 'curve') return this.pullHandles(g.index, p);
+    if (g.type === 'marquee') {
+      this.marquee.set({
+        x: Math.min(g.from.x, p.x), y: Math.min(g.from.y, p.y),
+        w: Math.abs(p.x - g.from.x), h: Math.abs(p.y - g.from.y),
+      });
+      return;
+    }
+    const dx = p.x - g.from.x;
+    const dy = p.y - g.from.y;
+    // A little slack, so a click that wobbles doesn't move anything.
+    if (!g.moved && Math.hypot(dx, dy) * this.zoomRef().level() < 3) return;
+    g.moved = true;
+
+    if (g.type === 'shapes') {
+      const picked = this.selected();
+      this.shapes.set(g.before.map((s, i) => (picked.includes(i) ? translateShape(s, dx, dy) : s)));
+    } else if (g.type === 'nodes') {
+      this.shapes.set(this.mapNodes(g.before, this.selectedNodes(), n => moveNode(n, dx, dy)));
+    } else {
+      const { side, mirror } = g;
+      const other = side === 'in' ? 'out' : 'in';
+      this.shapes.set(this.mapNodes(g.before, [g.key], n => {
+        const next: PathNode = { ...n, [side]: { x: n[side]!.x + dx, y: n[side]!.y + dy } };
+        if (mirror && !e.altKey) {
+          // Keep the node smooth: the other handle turns with this one but keeps its length.
+          const h = next[side]!, o = n[other]!;
+          const len = Math.hypot(h.x - n.x, h.y - n.y);
+          const keep = Math.hypot(o.x - n.x, o.y - n.y);
+          if (len) next[other] = { x: n.x - ((h.x - n.x) / len) * keep, y: n.y - ((h.y - n.y) / len) * keep };
+        }
+        return next;
+      }));
+    }
+  }
+
+  private endDrag() {
+    const g = this.drag;
+    this.drag = null;
+    if (!g) return;
+    if (g.type === 'marquee') {
+      const m = this.marquee();
+      this.marquee.set(null);
+      if (m) this.selectWithin(m, g.add);
+    } else if (g.type !== 'curve' && g.moved) {
+      this.history.update(h => [...h, g.before].slice(-50));
+      this.future.set([]);
+    }
+  }
+
+  private selectWithin(m: { x: number; y: number; w: number; h: number }, add: boolean) {
+    const inside = (p: Point) => p.x >= m.x && p.x <= m.x + m.w && p.y >= m.y && p.y <= m.y + m.h;
+    if (this.tool() === 'node' && this.selected().length) {
+      const found = this.nodeViews().filter(inside).map(n => n.key);
+      this.selectedNodes.update(sel => [...new Set([...(add ? sel : []), ...found])]);
+      return;
+    }
+    const found = this.shapes().flatMap((s, i) => {
+      const pts = (flattenOpen(this.subsOf(s))).flat();
+      return pts.length && pts.every(inside) ? [i] : [];
+    });
+    this.selected.update(sel => [...new Set([...(add ? sel : []), ...found])].sort((a, b) => a - b));
+  }
+
+  /** A shape's outline as nodes, whatever kind it is. */
+  private subsOf(s: Shape): Subpath[] {
+    switch (s.kind) {
+      case 'bezier': return s.subs!;
+      case 'path': return s.rings!.map(r => corners(r, true));
+      case 'pen': return [corners(s.pts, false)];
+      case 'line': return [corners(s.pts, false)];
+      case 'rect': {
+        const { x, y, w, h } = this.box(s);
+        return [corners([{ x, y }, { x: x + w, y }, { x: x + w, y: y + h }, { x, y: y + h }], true)];
+      }
+      case 'ellipse': {
+        const { x, y, w, h } = this.box(s);
+        return [ellipseSubpath(x, y, w, h)];
+      }
+    }
+  }
+
+  /** Applies `fn` to the nodes named by `keys`. A shape touched this way becomes a bezier. */
+  private mapNodes(shapes: Shape[], keys: string[], fn: (n: PathNode, sub: Subpath, i: number) => PathNode): Shape[] {
+    const set = new Set(keys);
+    const touched = new Set(keys.map(k => parseKey(k)[0]));
+    return shapes.map((s, i) => {
+      if (!touched.has(i)) return s;
+      const subs = this.subsOf(s).map((sub, j) => ({
+        closed: sub.closed,
+        nodes: sub.nodes.map((n, k) => (set.has(nodeKey(i, j, k)) ? fn(n, sub, k) : n)),
+      }));
+      return asBezier(s, subs);
+    });
+  }
+
+  setSmooth(smooth: boolean) {
+    const keys = this.selectedNodes();
+    if (!keys.length) return;
+    this.edit(this.mapNodes(this.shapes(), keys, (n, sub, i) => (smooth ? smoothNode(sub, i) : { x: n.x, y: n.y })));
+  }
+
+  deleteNodes() {
+    const set = new Set(this.selectedNodes());
+    if (!set.size) return;
+    const touched = new Set([...set].map(k => parseKey(k)[0]));
+    const kept: number[] = [];
+    const next = this.shapes().flatMap((s, i) => {
+      let out = s;
+      if (touched.has(i)) {
+        const subs = this.subsOf(s)
+          .map((sub, j) => ({ closed: sub.closed, nodes: sub.nodes.filter((_, k) => !set.has(nodeKey(i, j, k))) }))
+          .filter(sub => sub.nodes.length >= 2);
+        if (!subs.length) return [];
+        out = asBezier(s, subs);
+      }
+      kept.push(i);
+      return [out];
+    });
+    const selected = this.selected().flatMap(i => (kept.includes(i) ? [kept.indexOf(i)] : []));
+    this.commit(next);
+    this.selected.set(selected);
+  }
+
+  private nudge(dx: number, dy: number) {
+    const keys = this.selectedNodes();
+    if (this.tool() === 'node') {
+      if (keys.length) this.edit(this.mapNodes(this.shapes(), keys, n => moveNode(n, dx, dy)));
+      return;
+    }
+    const picked = this.selected();
+    this.edit(this.shapes().map((s, i) => (picked.includes(i) ? translateShape(s, dx, dy) : s)));
+  }
+
+  shapeD(s: Shape): string {
+    return pathD(this.subsOf(s));
+  }
+
+  bezierD(s: Shape): string {
+    return pathD(s.subs!);
+  }
+
+  /** At least 12 screen pixels wide, however thin the stroke or far out the zoom. */
+  hitWidth(s: Shape, zoom: number) {
+    return Math.max(s.width, 12 / zoom);
+  }
+
+  // --- curve tool --------------------------------------------------------------
+
+  private curveDown(p: Point) {
+    const nodes = this.curve() ?? [];
+    const near = (q: Point) => Math.hypot(q.x - p.x, q.y - p.y) * this.zoomRef().level() < 8;
+    if (nodes.length >= 2 && near(nodes[0])) return this.finishCurve(true);
+    // Clicking the last point again (or double-clicking) ends an open curve.
+    if (nodes.length >= 2 && near(nodes[nodes.length - 1])) return this.finishCurve();
+    this.curve.set([...nodes, { x: p.x, y: p.y }]);
+    this.hover.set(null);
+    this.drag = { type: 'curve', from: p, index: nodes.length };
+  }
+
+  private pullHandles(index: number, p: Point) {
+    this.curve.update(nodes => nodes!.map((n, i) => {
+      if (i !== index) return n;
+      if (Math.hypot(p.x - n.x, p.y - n.y) * this.zoomRef().level() < 3) return { x: n.x, y: n.y };
+      return { x: n.x, y: n.y, out: { x: p.x, y: p.y }, in: { x: 2 * n.x - p.x, y: 2 * n.y - p.y } };
+    }));
+  }
+
+  /** Turns the points placed so far into a shape. A single point is dropped. */
+  private finishCurve(closed = false) {
+    const nodes = this.curve();
+    this.cancelCurve();
+    if (!nodes || nodes.length < 2) return;
+    this.commit([...this.shapes(), {
+      kind: 'bezier', pts: [], subs: [{ closed, nodes }],
+      stroke: this.stroke(), fill: this.useFill ? this.fill() : null, width: this.width,
+    }]);
+  }
+
+  private cancelCurve() {
+    this.curve.set(null);
+    this.hover.set(null);
+    if (this.drag?.type === 'curve') this.drag = null;
   }
 
   /** In the builder, clicking anywhere inside a shape picks it, even if it has no fill. */
@@ -377,6 +777,8 @@ export class VectorEditorComponent implements OnInit {
         return s.pts.length >= 3 ? [s.pts] : null;
       case 'path':
         return s.rings ?? null;
+      case 'bezier':
+        return flatten(s.subs!);
       case 'rect': {
         const { x, y, w, h } = this.box(s);
         if (!w || !h) return null;
@@ -398,6 +800,10 @@ export class VectorEditorComponent implements OnInit {
     const picked = this.selected();
     if (picked.length < 2) return;
     const shapes = this.shapes();
+    if (picked.some(i => !this.region(shapes[i]))) {
+      this.status.set('Only closed shapes can be combined');
+      return;
+    }
     const rings = booleanOp(picked.map(i => this.region(shapes[i])!), op);
     if (!rings.length) {
       this.status.set('Nothing would be left, so the shapes were kept');
@@ -413,12 +819,18 @@ export class VectorEditorComponent implements OnInit {
   }
 
   selectAll() {
-    this.setTool('builder');
-    this.selected.set(this.shapes().flatMap((s, i) => (this.region(s) ? [i] : [])));
+    if (this.tool() === 'node' && this.selected().length) {
+      this.selectedNodes.set(this.nodeViews().map(n => n.key));
+      return;
+    }
+    if (!SELECTING.includes(this.tool())) this.setTool('select');
+    const all = this.tool() !== 'builder';
+    this.selected.set(this.shapes().flatMap((s, i) => (all || this.region(s) ? [i] : [])));
   }
 
   deselect() {
     this.selected.set([]);
+    this.selectedNodes.set([]);
   }
 
   deleteSelection() {
@@ -428,14 +840,27 @@ export class VectorEditorComponent implements OnInit {
 
   // --- history -----------------------------------------------------------------
 
+  /** An undoable change that adds, removes or reorders shapes or nodes. */
   private commit(next: Shape[]) {
-    this.history.update(h => [...h, this.shapes()].slice(-50));
-    this.future.set([]);
-    this.shapes.set(next);
+    this.edit(next);
     this.deselect(); // indices no longer match
   }
 
+  /** An undoable change that leaves every shape and node where it was in its list. */
+  private edit(next: Shape[]) {
+    this.history.update(h => [...h, this.shapes()].slice(-50));
+    this.future.set([]);
+    this.shapes.set(next);
+  }
+
   undo() {
+    this.endDrag();
+    // While a curve is being drawn, undo takes back its last point.
+    const c = this.curve();
+    if (c) {
+      if (c.length > 1) this.curve.set(c.slice(0, -1)); else this.cancelCurve();
+      return;
+    }
     const h = this.history();
     if (h.length === 0) return;
     this.deselect();
@@ -445,6 +870,7 @@ export class VectorEditorComponent implements OnInit {
   }
 
   redo() {
+    if (this.drag || this.curve()) return;
     const f = this.future();
     if (f.length === 0) return;
     this.deselect();
@@ -459,6 +885,9 @@ export class VectorEditorComponent implements OnInit {
 
   /** Swaps in a whole drawing, forgetting selection and history. */
   private reset(shapes: Shape[]) {
+    this.cancelCurve();
+    this.drag = null;
+    this.marquee.set(null);
     this.deselect();
     this.shapes.set(shapes);
     this.history.set([]);
@@ -507,9 +936,25 @@ export class VectorEditorComponent implements OnInit {
       case 'd': this.stroke.set('#000000'); this.fill.set('#ffffff'); break;
       case 'delete':
       case 'backspace':
-        if (this.selected().length) { e.preventDefault(); this.deleteSelection(); }
+        if (this.curve()) { e.preventDefault(); this.undo(); }
+        else if (this.drag) e.preventDefault();
+        else if (this.tool() === 'node' && this.selectedNodes().length) { e.preventDefault(); this.deleteNodes(); }
+        else if (this.selected().length) { e.preventDefault(); this.deleteSelection(); }
         break;
-      case 'escape': this.closeMenu(); this.deselect(); break;
+      case 'enter':
+        if (this.curve()) { e.preventDefault(); this.finishCurve(); }
+        break;
+      case 'arrowleft':
+      case 'arrowright':
+      case 'arrowup':
+      case 'arrowdown': {
+        if (this.drag || !this.selected().length || !['select', 'node'].includes(this.tool())) break;
+        e.preventDefault();
+        const step = e.shiftKey ? 10 : 1;
+        this.nudge(k === 'arrowleft' ? -step : k === 'arrowright' ? step : 0, k === 'arrowup' ? -step : k === 'arrowdown' ? step : 0);
+        break;
+      }
+      case 'escape': this.closeMenu(); this.cancelCurve(); this.deselect(); break;
       case '?': this.showHelp.set(!this.showHelp()); break;
     }
   }
@@ -544,6 +989,8 @@ export class VectorEditorComponent implements OnInit {
           return `  <path d="${this.penD(s)}" ${common} />`;
         case 'path':
           return `  <path d="${this.ringsD(s.rings!)}" fill-rule="evenodd" ${common} />`;
+        case 'bezier':
+          return `  <path data-kind="bezier" d="${this.bezierD(s)}" fill-rule="evenodd" ${common} />`;
         case 'line':
           return `  <line x1="${s.pts[0].x}" y1="${s.pts[0].y}" x2="${s.pts[1].x}" y2="${s.pts[1].y}" ${common} />`;
         case 'rect': {
@@ -582,7 +1029,10 @@ export class VectorEditorComponent implements OnInit {
       switch (el.tagName) {
         case 'path': {
           const d = el.getAttribute('d') ?? '';
-          if (d.includes('Z')) {
+          if (el.getAttribute('data-kind') === 'bezier') {
+            const subs = parsePathD(d);
+            if (subs.length) out.push({ kind: 'bezier', pts: [], subs, ...style });
+          } else if (d.includes('Z')) {
             // Closed rings: the result of a boolean operation.
             const rings = d.split('M').map(points).filter(r => r.length >= 3);
             if (rings.length) out.push({ kind: 'path', pts: [], rings, ...style });
@@ -634,6 +1084,7 @@ export class VectorEditorComponent implements OnInit {
       next: async blob => {
         this.reset(this.fromSvg(await blob.text()));
         this.current.set(asset);
+        this.markSaved();
         this.status.set(`Opened “${asset.name}”`);
       },
       error: err => this.status.set(`Open failed: ${err.message}`),
@@ -644,11 +1095,11 @@ export class VectorEditorComponent implements OnInit {
 
   /** SVG as-is, then raster formats (the browser draws the SVG; BMP/GIF are finished by the server). */
   readonly exportFormats: ExportFormat[] = [{ id: 'svg', label: 'SVG' }, ...IMAGE_EXPORTS];
-  docName = signal('');
   scale = signal(1);
   serverFormats = signal<string[] | null>(null);
 
   ngOnInit() {
+    this.markSaved();
     this.api.converters().subscribe({
       next: c => this.serverFormats.set(c.image?.formats ?? []),
       error: () => this.serverFormats.set([]),
@@ -656,7 +1107,8 @@ export class VectorEditorComponent implements OnInit {
   }
 
   async exportAs(format: string) {
-    const base = safeFileName(this.docName() || this.current()?.name || 'drawing');
+    this.finishCurve();
+    const base = safeFileName(this.current()?.name || 'drawing');
     try {
       this.status.set(`Exporting ${format.toUpperCase()}…`);
       const svg = this.toSvg();
@@ -670,25 +1122,52 @@ export class VectorEditorComponent implements OnInit {
     }
   }
 
-  save(name: string) {
-    const blob = new Blob([this.toSvg()], { type: 'image/svg+xml' });
-    this.api.save({ id: this.current()?.id, kind: 'vector', name, blob, filename: 'asset.svg' }).subscribe({
-      next: asset => {
-        this.current.set(asset);
-        this.status.set(`Saved “${asset.name}”`);
-      },
-      error: err => this.status.set(`Save failed: ${err.error?.error ?? err.message}`),
-    });
+  async save(saveAs = false): Promise<boolean> {
+    this.finishCurve();
+    const target = await saveTarget(this.current(), saveAs);
+    if (!target) return false;
+    try {
+      const svg = this.toSvg();
+      const blob = new Blob([svg], { type: 'image/svg+xml' });
+      const asset = await firstValueFrom(this.api.save({ ...target, kind: 'vector', blob, filename: 'asset.svg' }));
+      this.current.set(asset);
+      this.markSaved(svg);
+      this.status.set(`Saved “${asset.name}”`);
+      return true;
+    } catch (err) {
+      this.status.set(`Save failed: ${await describeError(err)}`);
+      return false;
+    }
+  }
+
+  // --- unsaved changes -------------------------------------------------------
+
+  /** The drawing as last saved, opened or started. */
+  private savedSvg = '';
+  private detached = false;
+
+  private markSaved(svg = this.toSvg()) {
+    this.savedSvg = svg;
+    this.detached = false;
+  }
+
+  hasUnsavedChanges(): boolean {
+    if ((this.curve()?.length ?? 0) > 1) return true;
+    return this.detached ? this.shapes().length > 0 : this.toSvg() !== this.savedSvg;
   }
 
   newDoc() {
     this.current.set(null);
     this.reset([]);
+    this.markSaved();
     this.status.set('New drawing');
   }
 
   onDeleted(id: string) {
-    if (this.current()?.id === id) this.current.set(null);
+    if (this.current()?.id === id) {
+      this.current.set(null);
+      this.detached = true; // the only saved copy is gone
+    }
     this.status.set('Deleted');
   }
 }

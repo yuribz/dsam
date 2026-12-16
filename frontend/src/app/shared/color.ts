@@ -1,4 +1,4 @@
-/** Small colour helpers shared by the colour panel and the raster engine. */
+/** Small colour helpers shared by the colour strip and the raster engine. */
 
 export interface Hsv {
   /** 0–360 */

@@ -43,13 +43,34 @@ import { Component, input } from '@angular/core';
       }
       @case ('eyedropper') {
         <svg viewBox="0 0 24 24" class="ico" aria-hidden="true">
-          <path d="M14.5 5.5l4 4-8.5 8.5H6v-4z" />
-          <path d="M12.5 7.5l4 4" />
+          <path d="M4 20l.8-3.4 8.2-8.2 2.6 2.6-8.2 8.2z" />
+          <path d="M11.5 9.9l2.6 2.6" />
+          <path d="M14 7l3-3a2.1 2.1 0 0 1 3 3l-3 3" />
+          <path d="M13 8l3 3" />
         </svg>
       }
       @case ('select') {
         <svg viewBox="0 0 24 24" class="ico" aria-hidden="true">
           <rect x="4" y="4" width="16" height="16" rx="1" stroke-dasharray="2.5 2.5" />
+        </svg>
+      }
+      @case ('pointer') {
+        <svg viewBox="0 0 24 24" class="ico" aria-hidden="true">
+          <path d="M6 3l13 10h-6l-3.5 7z" />
+        </svg>
+      }
+      @case ('node') {
+        <svg viewBox="0 0 24 24" class="ico" aria-hidden="true">
+          <path d="M6 16C6 9 10 6 16 6" />
+          <rect x="3.5" y="16" width="5" height="5" />
+          <rect x="16" y="3.5" width="5" height="5" />
+        </svg>
+      }
+      @case ('curve') {
+        <svg viewBox="0 0 24 24" class="ico" aria-hidden="true">
+          <path d="M4 19C4 5 20 19 20 5" />
+          <circle cx="4" cy="19" r="1.8" />
+          <circle cx="20" cy="5" r="1.8" />
         </svg>
       }
       @case ('line') {

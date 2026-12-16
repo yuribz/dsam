@@ -5,8 +5,9 @@ import { firstValueFrom } from 'rxjs';
 import { Asset, AssetService } from '../core/asset.service';
 import { downloadBlob, safeFileName } from '../core/download';
 import { describeError } from '../core/errors';
+import { UnsavedWork, saveTarget } from '../core/unsaved';
 import { EditorFrameComponent } from '../shared/editor-frame.component';
-import { ExportFormat, ExportMenuComponent } from '../shared/export-menu.component';
+import { ExportFormat, FileMenuComponent } from '../shared/file-menu.component';
 import {
   Clip, Track, applyEffects, audibleTracks, dbToGain, decodeClip, duration, encodeWav, mixdown, normalize,
   peakOf, removeRange, slice, timelineLength, waveformPeaks, frames,
@@ -18,45 +19,50 @@ const isTyping = (t: EventTarget | null) =>
 
 @Component({
   selector: 'app-audio-editor',
-  imports: [EditorFrameComponent, ExportMenuComponent],
+  imports: [EditorFrameComponent, FileMenuComponent],
   template: `
     <app-editor-frame
+      #frame
       [kind]="'audio'"
       [current]="current()"
       [status]="status()"
-      (save)="save($event)"
-      (nameChange)="docName.set($event)"
-      (newDoc)="newDoc()"
       (open)="openAsset($event)"
       (deleted)="onDeleted($event)">
 
-      <app-export-menu bar [formats]="exportFormats" [serverFormats]="serverFormats()" (exportAs)="exportAs($event)" />
-
-      <div tools class="row">
-        @if (!recording()) {
-          <button class="danger" (click)="startRecording()" title="Record a new track">● Record</button>
-        } @else {
-          <button (click)="stopRecording()">■ Stop recording</button>
-        }
-        <label class="btn">
-          Add file…
-          <input type="file" accept="audio/*" hidden (change)="onFile($event)" />
-        </label>
-        <select (change)="addFromLibrary($event)" title="Add a saved audio asset as a new track">
-          <option value="">Add from library…</option>
-          @for (a of library(); track a.id) {
-            <option [value]="a.id">{{ a.name }}</option>
+      <div tools class="topstack">
+        <div class="menubar">
+          <div class="menus">
+            <app-file-menu [formats]="exportFormats" [serverFormats]="serverFormats()" newLabel="New project"
+                           (newDoc)="newDoc()" (library)="frame.libraryOpen.set(true)"
+                           (save)="save()" (saveAs)="save(true)" (exportAs)="exportAs($event)" />
+          </div>
+        </div>
+        <div class="row">
+          @if (!recording()) {
+            <button class="danger" (click)="startRecording()" title="Record a new track">● Record</button>
+          } @else {
+            <button (click)="stopRecording()">■ Stop recording</button>
           }
-        </select>
-        <span class="sep"></span>
-        <button [class.on]="playing()" (click)="togglePlay()" title="Play / pause (Space)">
-          {{ playing() ? '❚❚ Pause' : '▶ Play' }}
-        </button>
-        <button (click)="stopAndRewind()" title="Stop and go to start">■</button>
-        <span class="time">{{ fmt(playhead()) }} / {{ fmt(timeline()) }}</span>
-        <span class="sep"></span>
-        <button (click)="undo()" [disabled]="!canUndo()" title="Undo (Ctrl+Z)">Undo</button>
-        <button (click)="redo()" [disabled]="!canRedo()" title="Redo (Ctrl+Shift+Z)">Redo</button>
+          <label class="btn">
+            Add file…
+            <input type="file" accept="audio/*" hidden (change)="onFile($event)" />
+          </label>
+          <select (change)="addFromLibrary($event)" title="Add a saved audio asset as a new track">
+            <option value="">Add from library…</option>
+            @for (a of library(); track a.id) {
+              <option [value]="a.id">{{ a.name }}</option>
+            }
+          </select>
+          <span class="sep"></span>
+          <button [class.on]="playing()" (click)="togglePlay()" title="Play / pause (Space)">
+            {{ playing() ? '❚❚ Pause' : '▶ Play' }}
+          </button>
+          <button (click)="stopAndRewind()" title="Stop and go to start">■</button>
+          <span class="time">{{ fmt(playhead()) }} / {{ fmt(timeline()) }}</span>
+          <span class="sep"></span>
+          <button (click)="undo()" [disabled]="!canUndo()" title="Undo (Ctrl+Z)">Undo</button>
+          <button (click)="redo()" [disabled]="!canRedo()" title="Redo (Ctrl+Shift+Z)">Redo</button>
+        </div>
       </div>
 
       <div class="audio-body">
@@ -139,7 +145,7 @@ const isTyping = (t: EventTarget | null) =>
     </app-editor-frame>
   `,
 })
-export class AudioEditorComponent implements OnInit, OnDestroy {
+export class AudioEditorComponent implements OnInit, OnDestroy , UnsavedWork{
   private api = inject(AssetService);
   private waves = viewChildren<ElementRef<HTMLCanvasElement>>('wave');
 
@@ -185,6 +191,7 @@ export class AudioEditorComponent implements OnInit, OnDestroy {
   private playStartedAt = 0;
   private raf = 0;
   private recorder: MediaRecorder | null = null;
+  private recorded = Promise.resolve();
   private dragFrom: number | null = null;
   private dragMoved = false;
 
@@ -209,6 +216,12 @@ export class AudioEditorComponent implements OnInit, OnDestroy {
   }
 
   ngOnDestroy() {
+    // Leaving mid-recording (and discarding it): just release the microphone.
+    const recorder = this.recorder;
+    if (recorder) {
+      recorder.onstop = () => recorder.stream.getTracks().forEach(t => t.stop());
+      recorder.stop();
+    }
     this.stop();
     void this.audioCtx?.close();
   }
@@ -226,10 +239,14 @@ export class AudioEditorComponent implements OnInit, OnDestroy {
       const recorder = new MediaRecorder(stream, { mimeType: mime });
       const chunks: Blob[] = [];
 
+      let finished = () => {};
+      this.recorded = new Promise<void>(resolve => (finished = resolve));
+
       recorder.ondataavailable = e => { if (e.data.size) chunks.push(e.data); };
       recorder.onstop = async () => {
         stream.getTracks().forEach(t => t.stop());
         await this.addBlob(new Blob(chunks, { type: 'audio/webm' }), `Recording ${++this.recordCount}`);
+        finished();
       };
       recorder.start();
       this.recorder = recorder;
@@ -240,10 +257,13 @@ export class AudioEditorComponent implements OnInit, OnDestroy {
     }
   }
 
-  stopRecording() {
-    this.recorder?.stop();
+  /** Resolves once the recording has become a track. */
+  stopRecording(): Promise<void> {
+    if (!this.recorder) return Promise.resolve();
+    this.recorder.stop();
     this.recorder = null;
     this.recording.set(false);
+    return this.recorded;
   }
 
   async onFile(event: Event) {
@@ -604,6 +624,7 @@ export class AudioEditorComponent implements OnInit, OnDestroy {
         this.playhead.set(0);
         this.syncHistory();
         this.current.set(asset);
+        this.markSaved();
         this.status.set(`Opened “${asset.name}”`);
       },
       error: async err => this.status.set(`Open failed: ${await describeError(err)}`),
@@ -620,7 +641,6 @@ export class AudioEditorComponent implements OnInit, OnDestroy {
     { id: 'flac', label: 'FLAC', server: true },
     { id: 'mp3', label: 'MP3', server: true },
   ];
-  docName = signal('');
   serverFormats = signal<string[] | null>(null);
 
   async exportAs(format: string) {
@@ -629,7 +649,7 @@ export class AudioEditorComponent implements OnInit, OnDestroy {
       this.status.set('Nothing to export yet: add a track (and make sure it is not muted).');
       return;
     }
-    const base = safeFileName(this.docName() || this.current()?.name || 'audio');
+    const base = safeFileName(this.current()?.name || 'audio');
     try {
       this.status.set(`Exporting ${format.toUpperCase()}…`);
       const wav = encodeWav(mixdown(tracks, tracks[0].clip.sampleRate));
@@ -641,23 +661,44 @@ export class AudioEditorComponent implements OnInit, OnDestroy {
     }
   }
 
-  save(name: string) {
-    const tracks = this.tracks();
-    if (audibleTracks(tracks).length === 0) {
+  async save(saveAs = false): Promise<boolean> {
+    await this.stopRecording();
+    if (audibleTracks(this.tracks()).length === 0) {
       this.status.set('Nothing to save yet: add a track (and make sure it is not muted).');
-      return;
+      return false;
     }
-    const mix = mixdown(tracks, tracks[0].clip.sampleRate);
-    const blob = encodeWav(mix);
-    this.api.save({ id: this.current()?.id, kind: 'audio', name, blob, filename: 'asset.wav' }).subscribe({
-      next: asset => {
-        this.current.set(asset);
-        this.refreshLibrary();
-        const n = audibleTracks(tracks).length;
-        this.status.set(`Saved “${asset.name}” (${n > 1 ? `mix of ${n} tracks, ` : ''}WAV)`);
-      },
-      error: async err => this.status.set(`Save failed: ${await describeError(err)}`),
-    });
+    const target = await saveTarget(this.current(), saveAs);
+    if (!target) return false;
+    try {
+      const tracks = this.tracks();
+      const blob = encodeWav(mixdown(tracks, tracks[0].clip.sampleRate));
+      const asset = await firstValueFrom(this.api.save({ ...target, kind: 'audio', blob, filename: 'asset.wav' }));
+      this.current.set(asset);
+      this.markSaved(tracks);
+      this.refreshLibrary();
+      const n = audibleTracks(tracks).length;
+      this.status.set(`Saved “${asset.name}” (${n > 1 ? `mix of ${n} tracks, ` : ''}WAV)`);
+      return true;
+    } catch (err) {
+      this.status.set(`Save failed: ${await describeError(err)}`);
+      return false;
+    }
+  }
+
+  // --- unsaved changes -------------------------------------------------------
+
+  /** The track list as last saved or opened. Edits always make a new list, and undo brings the old one back. */
+  private savedTracks: Track[] | null = null;
+  private detached = false;
+
+  private markSaved(tracks = this.tracks()) {
+    this.savedTracks = tracks;
+    this.detached = false;
+  }
+
+  hasUnsavedChanges(): boolean {
+    if (this.recording()) return true;
+    return this.tracks().length > 0 && (this.detached || this.tracks() !== this.savedTracks);
   }
 
   newDoc() {
@@ -674,7 +715,10 @@ export class AudioEditorComponent implements OnInit, OnDestroy {
   }
 
   onDeleted(id: string) {
-    if (this.current()?.id === id) this.current.set(null);
+    if (this.current()?.id === id) {
+      this.current.set(null);
+      this.detached = true; // the only saved copy is gone
+    }
     this.refreshLibrary();
     this.status.set('Deleted');
   }

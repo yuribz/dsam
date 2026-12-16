@@ -1,9 +1,10 @@
 import { Component, effect, signal } from '@angular/core';
 import { RouterLink, RouterLinkActive, RouterOutlet } from '@angular/router';
+import { DialogComponent } from './shared/dialog.component';
 
 @Component({
   selector: 'app-root',
-  imports: [RouterOutlet, RouterLink, RouterLinkActive],
+  imports: [RouterOutlet, RouterLink, RouterLinkActive, DialogComponent],
   templateUrl: './app.component.html',
   styleUrl: './app.component.css',
 })

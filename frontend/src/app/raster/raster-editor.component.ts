@@ -1,11 +1,13 @@
+import { firstValueFrom } from 'rxjs';
 import { AfterViewInit, Component, OnInit, ElementRef, HostListener, computed, effect, inject, signal, viewChild } from '@angular/core';
 import { Asset, AssetService } from '../core/asset.service';
 import { downloadBlob, safeFileName } from '../core/download';
 import { describeError } from '../core/errors';
+import { UnsavedWork, saveTarget } from '../core/unsaved';
 import { exportImage } from '../core/image-export';
-import { ColorPanelComponent } from '../shared/color-panel.component';
+import { ColorBarComponent } from '../shared/color-bar.component';
 import { EditorFrameComponent } from '../shared/editor-frame.component';
-import { ExportMenuComponent, IMAGE_EXPORTS } from '../shared/export-menu.component';
+import { FileMenuComponent, IMAGE_EXPORTS } from '../shared/file-menu.component';
 import { IconComponent } from '../shared/icon.component';
 import { ZoomDirective } from '../shared/zoom.directive';
 import { BrushType, Point, RasterEngine, ShapeMode, ShapeType, Tool } from './raster-engine';
@@ -15,38 +17,36 @@ const isTyping = (t: EventTarget | null) =>
 
 @Component({
   selector: 'app-raster-editor',
-  imports: [EditorFrameComponent, ColorPanelComponent, ExportMenuComponent, IconComponent, ZoomDirective],
+  imports: [EditorFrameComponent, ColorBarComponent, FileMenuComponent, IconComponent, ZoomDirective],
   template: `
     <app-editor-frame
+      #frame
       [kind]="'raster'"
       [current]="current()"
       [status]="status()"
-      (save)="save($event)"
-      (nameChange)="docName.set($event)"
-      (newDoc)="newDoc()"
       (open)="openAsset($event)"
       (deleted)="onDeleted($event)">
-
-      <app-export-menu bar [formats]="exportFormats" [serverFormats]="serverFormats()" (exportAs)="exportAs($event)" />
 
       <div tools class="topstack">
         <div class="menubar">
           <div class="menus">
-            @if (openMenu()) {
+            @if (openMenu() && openMenu() !== 'File') {
               <div class="menu-backdrop" (click)="closeMenu()"></div>
             }
+            <app-file-menu [formats]="exportFormats" [serverFormats]="serverFormats()"
+                           newLabel="New drawing" [open]="openMenu() === 'File'" (openChange)="openMenu.set($event ? 'File' : null)"
+                           (newDoc)="newDoc()" (library)="frame.libraryOpen.set(true)"
+                           (save)="save()" (saveAs)="save(true)" (exportAs)="exportAs($event)">
+              <label openItem class="menu-item">Open image…
+                <input type="file" accept="image/png,image/jpeg,image/webp" hidden (change)="onFile($event); closeMenu()" />
+              </label>
+            </app-file-menu>
             @for (m of menus; track m) {
               <div class="menu-wrap">
                 <button [class.on]="openMenu() === m" [attr.aria-expanded]="openMenu() === m" (click)="toggleMenu(m)">{{ m }}</button>
                 @if (openMenu() === m) {
                   <div class="menu-pop" role="menu">
                     @switch (m) {
-                      @case ('File') {
-                        <label class="menu-item">Open image…
-                          <input type="file" accept="image/png,image/jpeg,image/webp" hidden (change)="onFile($event); closeMenu()" />
-                        </label>
-                        <button class="menu-item" (click)="newDoc(); closeMenu()">New drawing</button>
-                      }
                       @case ('Image') {
                         <div class="menu-item">Canvas
                           <input type="number" [value]="width" (change)="width = +$any($event.target).value" min="1" max="4096" /> ×
@@ -82,49 +82,52 @@ const isTyping = (t: EventTarget | null) =>
           </button>
         </div>
 
-        <div class="props" aria-label="Tool properties">
-          <span class="props-title">{{ toolLabel() }}</span>
+        <div class="ribbon">
+          <app-color-bar [(primary)]="primary" [(secondary)]="secondary" [(active)]="activeColor" />
+          <div class="props" aria-label="Tool properties">
+            <span class="props-title">{{ toolLabel() }}</span>
 
-          @if (tool() === 'brush') {
-            <div class="opts-group">
-              @for (b of brushes; track b.id) {
-                <button [class.on]="brush() === b.id" [title]="b.label + ' (' + b.key + ')'" (click)="setBrush(b.id)">
-                  {{ b.label }}
-                </button>
-              }
-            </div>
-          }
+            @if (tool() === 'brush') {
+              <div class="opts-group">
+                @for (b of brushes; track b.id) {
+                  <button [class.on]="brush() === b.id" [title]="b.label + ' (' + b.key + ')'" (click)="setBrush(b.id)">
+                    {{ b.label }}
+                  </button>
+                }
+              </div>
+            }
 
-          @if (tool() === 'shape') {
-            <div class="opts-group">
-              @for (s of shapes; track s.id) {
-                <button [class.on]="shape() === s.id" (click)="setShape(s.id)">{{ s.label }}</button>
-              }
-            </div>
-            <div class="opts-group">
-              @for (m of shapeModes; track m.id) {
-                <button [class.on]="shapeMode() === m.id" (click)="setShapeMode(m.id)">{{ m.label }}</button>
-              }
-            </div>
-          }
+            @if (tool() === 'shape') {
+              <div class="opts-group">
+                @for (s of shapes; track s.id) {
+                  <button [class.on]="shape() === s.id" (click)="setShape(s.id)">{{ s.label }}</button>
+                }
+              </div>
+              <div class="opts-group">
+                @for (m of shapeModes; track m.id) {
+                  <button [class.on]="shapeMode() === m.id" (click)="setShapeMode(m.id)">{{ m.label }}</button>
+                }
+              </div>
+            }
 
-          @if (tool() === 'fill') {
-            <label class="opts-row">Tolerance
-              <input type="range" min="0" max="64" [value]="tolerance()" (input)="setTolerance(+$any($event.target).value)" />
-              <span class="val">{{ tolerance() }}</span>
+            @if (tool() === 'fill') {
+              <label class="opts-row">Tolerance
+                <input type="range" min="0" max="64" [value]="tolerance()" (input)="setTolerance(+$any($event.target).value)" />
+                <span class="val">{{ tolerance() }}</span>
+              </label>
+            }
+
+            <label class="opts-row">Size
+              <input type="range" min="1" max="200" [value]="size()" (input)="setSize(+$any($event.target).value)" />
+              <span class="val">{{ size() }}</span>
             </label>
-          }
 
-          <label class="opts-row">Size
-            <input type="range" min="1" max="200" [value]="size()" (input)="setSize(+$any($event.target).value)" />
-            <span class="val">{{ size() }}</span>
-          </label>
-
-          @if (picked()) {
-            <span class="picked" title="Last picked colour">
-              <span class="swatch" [style.background]="picked()"></span>{{ picked() }}
-            </span>
-          }
+            @if (picked()) {
+              <span class="picked" title="Last picked colour">
+                <span class="swatch" [style.background]="picked()"></span>{{ picked() }}
+              </span>
+            }
+          </div>
         </div>
       </div>
 
@@ -154,8 +157,6 @@ const isTyping = (t: EventTarget | null) =>
               (contextmenu)="$event.preventDefault()"></canvas>
           </div>
         </div>
-
-        <app-color-panel [(primary)]="primary" [(secondary)]="secondary" [(active)]="activeColor" [bottom]="16" />
 
         @if (showHelp()) {
           <div class="help">
@@ -188,7 +189,7 @@ const isTyping = (t: EventTarget | null) =>
     </app-editor-frame>
   `,
 })
-export class RasterEditorComponent implements AfterViewInit, OnInit {
+export class RasterEditorComponent implements AfterViewInit, OnInit , UnsavedWork{
   private api = inject(AssetService);
   private mainRef = viewChild.required<ElementRef<HTMLCanvasElement>>('main');
   private overlayRef = viewChild.required<ElementRef<HTMLCanvasElement>>('overlay');
@@ -222,7 +223,7 @@ export class RasterEditorComponent implements AfterViewInit, OnInit {
     { id: 'both', label: 'Both' },
   ];
 
-  readonly menus = ['File', 'Image', 'Selection', 'Settings'] as const;
+  readonly menus = ['Image', 'Selection', 'Settings'] as const;
   /** The open menu in the menu bar, if any. */
   openMenu = signal<string | null>(null);
 
@@ -248,7 +249,7 @@ export class RasterEditorComponent implements AfterViewInit, OnInit {
   private engine!: RasterEngine;
 
   constructor() {
-    // Keep the engine's colours in step with the colour panel.
+    // Keep the engine's colours in step with the colour strip.
     effect(() => {
       const p = this.primary();
       const s = this.secondary();
@@ -268,6 +269,7 @@ export class RasterEditorComponent implements AfterViewInit, OnInit {
     this.engine.primary = this.primary();
     this.engine.secondary = this.secondary();
     this.engine.size = this.size();
+    this.markSaved();
     this.engine.onPick = (hex, slot) => {
       (slot === 'primary' ? this.primary : this.secondary).set(hex);
       this.activeColor.set(slot);
@@ -482,21 +484,27 @@ export class RasterEditorComponent implements AfterViewInit, OnInit {
     const input = event.target as HTMLInputElement;
     const file = input.files?.[0];
     input.value = ''; // allow opening the same file twice
-    if (file) void this.drawBlob(file, file.name);
+    if (!file) return;
+    void this.drawBlob(file, file.name).then(drawn => {
+      if (!drawn) return;
+      this.current.set(null); // a new document: Save must not overwrite what was open before
+      this.markSaved();
+    });
   }
 
   openAsset(asset: Asset) {
     this.api.download(asset).subscribe({
       next: async blob => {
-        await this.drawBlob(blob, asset.name);
+        if (!(await this.drawBlob(blob, asset.name))) return;
         this.current.set(asset);
+        this.markSaved();
         this.status.set(`Opened “${asset.name}”`);
       },
       error: async err => this.status.set(`Open failed: ${await describeError(err)}`),
     });
   }
 
-  private async drawBlob(blob: Blob, label: string) {
+  private async drawBlob(blob: Blob, label: string): Promise<boolean> {
     const url = URL.createObjectURL(blob);
     try {
       const img = new Image();
@@ -506,17 +514,44 @@ export class RasterEditorComponent implements AfterViewInit, OnInit {
       this.width = this.engine.width;
       this.height = this.engine.height;
       this.status.set(`Loaded ${label}`);
+      return true;
     } catch {
       this.status.set('That file could not be read as an image.');
+      return false;
     } finally {
       URL.revokeObjectURL(url);
     }
   }
 
+  // --- unsaved changes -------------------------------------------------------
+
+  /** The picture as last saved, opened or started. */
+  private savedPicture?: ImageData;
+  private detached = false;
+
+  private picture(): ImageData {
+    const canvas = this.engine.exportCanvas();
+    return canvas.getContext('2d')!.getImageData(0, 0, canvas.width, canvas.height);
+  }
+
+  private markSaved(picture = this.picture()) {
+    this.savedPicture = picture;
+    this.detached = false;
+  }
+
+  /** Compares pixels, so undoing back to the saved picture counts as unchanged. */
+  hasUnsavedChanges(): boolean {
+    const now = this.picture();
+    const saved = this.savedPicture;
+    if (this.detached || !saved || saved.width !== now.width || saved.height !== now.height) return true;
+    const a = new Uint32Array(saved.data.buffer);
+    const b = new Uint32Array(now.data.buffer);
+    return a.some((pixel, i) => pixel !== b[i]);
+  }
+
   // --- export ----------------------------------------------------------------
 
   readonly exportFormats = IMAGE_EXPORTS;
-  docName = signal('');
   serverFormats = signal<string[] | null>(null);
 
   ngOnInit() {
@@ -527,7 +562,7 @@ export class RasterEditorComponent implements AfterViewInit, OnInit {
   }
 
   async exportAs(format: string) {
-    const base = safeFileName(this.docName() || this.current()?.name || 'drawing');
+    const base = safeFileName(this.current()?.name || 'drawing');
     try {
       this.status.set(`Exporting ${format.toUpperCase()}…`);
       downloadBlob(await exportImage(this.api, this.engine.exportCanvas(), format), `${base}.${format}`);
@@ -537,18 +572,20 @@ export class RasterEditorComponent implements AfterViewInit, OnInit {
     }
   }
 
-  async save(name: string) {
+  async save(saveAs = false): Promise<boolean> {
+    const target = await saveTarget(this.current(), saveAs);
+    if (!target) return false;
     try {
+      const picture = this.picture();
       const blob = await this.engine.toBlob();
-      this.api.save({ id: this.current()?.id, kind: 'raster', name, blob, filename: 'asset.png' }).subscribe({
-        next: asset => {
-          this.current.set(asset);
-          this.status.set(`Saved “${asset.name}”`);
-        },
-        error: async err => this.status.set(`Save failed: ${await describeError(err)}`),
-      });
+      const asset = await firstValueFrom(this.api.save({ ...target, kind: 'raster', blob, filename: 'asset.png' }));
+      this.current.set(asset);
+      this.markSaved(picture);
+      this.status.set(`Saved “${asset.name}”`);
+      return true;
     } catch (err) {
-      this.status.set((err as Error).message);
+      this.status.set(`Save failed: ${await describeError(err)}`);
+      return false;
     }
   }
 
@@ -557,11 +594,15 @@ export class RasterEditorComponent implements AfterViewInit, OnInit {
     this.engine.reset(800, 600);
     this.width = 800;
     this.height = 600;
+    this.markSaved();
     this.status.set('New drawing');
   }
 
   onDeleted(id: string) {
-    if (this.current()?.id === id) this.current.set(null);
+    if (this.current()?.id === id) {
+      this.current.set(null);
+      this.detached = true; // the only saved copy is gone
+    }
     this.status.set('Deleted');
   }
 }

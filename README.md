@@ -16,7 +16,7 @@ You need:
   `assimp`, ImageMagick (`magick` or `convert`), `sox`, `opusenc`.
   Fedora: `sudo dnf install assimp ImageMagick sox opus-tools`.
   Debian/Ubuntu: `sudo apt install assimp-utils imagemagick sox libsox-fmt-all opus-tools`.
-  Without them the app still works; the formats that need a missing tool are greyed out in the Export menu.
+  Without them the app still works; the formats that need a missing tool are greyed out in the File menu.
 
 ```bash
 # terminal 1: API on http://localhost:5078
@@ -77,15 +77,15 @@ dotnet publish backend/Dsam.Desktop -c Release -r linux-x64 --self-contained -o 
 - Fill bucket (`G`): contiguous fill with a 0–64 tolerance slider; left click = primary, right click = secondary; one undo step.
 - Eyedropper (`I`, or `Alt+click` from any tool): picks the exact pixel colour into primary (right-click or `Shift+click` = secondary).
   Colours have no alpha, so a half-transparent pixel gives its RGB and a fully transparent pixel picks nothing.
-- Floating colour panel: primary and secondary, `X` swaps, `D` resets, hex box, palette, recent colours.
+- Colour strip in the toolbar (like MS Paint): Color 1 and Color 2, a palette (right-click sets Color 2), and "Edit colors" for any colour or hex code; those are kept in the custom row. `X` swaps, `D` resets.
   Right mouse button draws with the secondary colour.
 - Rectangular selection: drag to move, `Ctrl+C/X/V`, `Delete`, `Ctrl+A`, `Enter` drops, `Esc` deselects.
   Pasting an image from another app works too.
 - `Ctrl+Z` / `Ctrl+Shift+Z`, `[` and `]` change brush size. `?` or the Keys button shows the cheat sheet.
 
-- Export (next to Save): PNG, JPEG, WebP, BMP, GIF. JPEG and BMP have no transparency, so they are flattened onto white.
+- Export: PNG, JPEG, WebP, BMP, GIF. JPEG and BMP have no transparency, so they are flattened onto white.
 
-**Vector**: pen, line, rectangle, ellipse, eraser (click a shape). Saves plain SVG and reopens it as editable shapes.
+**Vector**: select and move shapes, edit nodes and curve handles, bezier curves, pen, line, rectangle, ellipse, shape builder (union, subtract, intersect, exclude), eraser (click a shape). Saves plain SVG and reopens it as editable shapes.
 - Export: SVG as is, or PNG, JPEG, WebP, BMP, GIF at 1×, 2× or 4× size.
 
 **Audio**: tracks on a shared timeline.
@@ -104,7 +104,7 @@ dotnet publish backend/Dsam.Desktop -c Release -r linux-x64 --self-contained -o 
 
 ## Export formats
 
-Every editor has an **Export** menu beside Save and New. Exporting downloads a file and saves nothing to the library.
+Every editor has a **File** menu with new, open, save and export. A name is asked for only when saving, and switching modes with unsaved changes offers to save first. Exporting downloads a file and saves nothing to the library.
 Work happens in the browser wherever possible; the server is only used for formats the browser cannot write.
 
 | Editor | Made in the browser | Made by the server (tool) |
@@ -144,9 +144,11 @@ backend/Dsam.Desktop/
 frontend/src/app/
   core/asset.service.ts         all HTTP calls to the API
   core/errors.ts, download.ts   error text from API replies; save-a-blob helper
-  shared/editor-frame.component.ts  layout + name/save bar for every editor
+  shared/editor-frame.component.ts  layout for every editor: library drawer and status line
   shared/library.component.ts       list of saved assets of one kind
-  shared/color.ts, color-panel.component.ts   colour maths and the floating colour panel
+  shared/file-menu.component.ts     File menu of every editor (new, open, save, export)
+  shared/dialog.component.ts        the app's own pop-ups (no alert / confirm / prompt)
+  shared/color.ts, color-bar.component.ts   colour maths and the toolbar colour strip
   raster/   raster-engine.ts (all canvas logic, no Angular) + the editor component
   vector/   pen/line/rect/ellipse as SVG
   audio/    audio-engine.ts (pure functions: trim, pitch, mix, WAV) + the editor component
@@ -178,12 +180,12 @@ and at most two run at once. Images over 16000 px per side or 256 MB of memory a
 - Raster selection is rectangular only. No zoom, layers or opacity yet. Flood fill replaces pixels with the opaque colour (no anti-aliased edge blending).
 - FBX export goes through Assimp and was only tested on primitives (no textures or animation).
 - GIF export is a single still frame with a 256-colour palette. BMP and JPEG are flattened onto white.
-- The colour panel is used by the raster editor only. Vector and 3D still use the browser's colour picker.
+- The colour strip is used by the raster and vector editors. 3D still uses the browser's colour picker.
 
 ## Next steps (ideas for tweaking)
 
 - Swap `AssetStore` for SQLite + EF Core once the model settles.
 - Add tests: xUnit for the API, unit tests for the engines.
-- Raster: opacity, layers, zoom. Vector: move/select handles.
+- Raster: opacity, layers, zoom. Vector: resize/rotate handles.
 - Audio: fades, reverse, zoom, MP3 export.
 - 3D: materials panel, import of OBJ/FBX, saving the light setup.

@@ -1,12 +1,16 @@
 import { Component, effect, inject, input, output, signal } from '@angular/core';
 import { Asset, AssetKind, AssetService } from '../core/asset.service';
+import { askChoice } from '../core/dialog';
 
 /** Lists saved assets of one kind. Reloads whenever `reloadToken` changes. */
 @Component({
   selector: 'app-library',
   template: `
     <aside class="library" (mouseleave) = "closed.emit()">
-      <h3>{{ kind() }} library</h3>
+      <div class="library-head">
+        <h3>{{ kind() }} library</h3>
+        <button class="icon" title="Close" aria-label="Close library" (click)="closed.emit()">✕</button>
+      </div>
       @if (assets().length === 0) {
         <p class="muted">Nothing saved yet.</p>
       }
@@ -44,8 +48,12 @@ export class LibraryComponent {
     });
   }
 
-  remove(asset: Asset) {
-    if (!confirm(`Delete "${asset.name}"?`)) return;
+  async remove(asset: Asset) {
+    const choice = await askChoice(`Delete "${asset.name}"?`, 'This removes it from the library.', [
+      { id: 'cancel', label: 'Cancel' },
+      { id: 'delete', label: 'Delete', style: 'danger' },
+    ]);
+    if (choice !== 'delete') return;
     this.api.remove(asset.id).subscribe(() => {
       this.deleted.emit(asset.id);
       this.reload(this.kind());

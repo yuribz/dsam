@@ -1,3 +1,5 @@
+import { showMessage } from './dialog';
+
 /**
  * Saves a Blob to the user's computer. Browsers use their download mechanism. The desktop app's webview drops
  * downloads, so there the local server writes the file (see Dsam.Desktop; it also sets the cookie we look for).
@@ -24,7 +26,7 @@ async function saveThroughDesktop(blob: Blob, filename: string) {
     const response = await fetch(url, { method: 'POST', body: blob });
     if (!response.ok) throw new Error(response.statusText);
   } catch {
-    alert(`Could not save ${filename} to your Downloads folder.`);
+    void showMessage('Export failed', `Could not save ${filename} to your Downloads folder.`);
   }
 }
 

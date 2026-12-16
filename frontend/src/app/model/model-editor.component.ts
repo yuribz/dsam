@@ -1,11 +1,13 @@
+import { firstValueFrom } from 'rxjs';
 import {
   AfterViewInit, Component, ElementRef, HostListener, NgZone, OnDestroy, OnInit, inject, signal, viewChild,
 } from '@angular/core';
 import { Asset, AssetService } from '../core/asset.service';
 import { downloadBlob, safeFileName } from '../core/download';
 import { describeError } from '../core/errors';
+import { UnsavedWork, saveTarget } from '../core/unsaved';
 import { EditorFrameComponent } from '../shared/editor-frame.component';
-import { ExportFormat, ExportMenuComponent } from '../shared/export-menu.component';
+import { ExportFormat, FileMenuComponent } from '../shared/file-menu.component';
 import { Mode, ModelScene, Primitive, SelectionInfo, TransformGroup } from './model-scene';
 
 const isTyping = (t: EventTarget | null) =>
@@ -24,38 +26,43 @@ const EXPORTS: ExportFormat[] = [
 
 @Component({
   selector: 'app-model-editor',
-  imports: [EditorFrameComponent, ExportMenuComponent],
+  imports: [EditorFrameComponent, FileMenuComponent],
   template: `
     <app-editor-frame
+      #frame
       [kind]="'model'"
       [current]="current()"
       [status]="status()"
-      (save)="save($event)"
-      (newDoc)="newDoc()"
       (open)="openAsset($event)"
-      (deleted)="onDeleted($event)"
-      (nameChange)="docName.set($event)">
+      (deleted)="onDeleted($event)">
 
-      <app-export-menu bar [formats]="exports" [serverFormats]="serverFormats()" (exportAs)="exportAs($event)" />
-
-      <div tools class="row">
-        <button (click)="add('box')">+ Cube</button>
-        <button (click)="add('sphere')">+ Sphere</button>
-        <button (click)="add('cylinder')">+ Cylinder</button>
-        <button (click)="add('cone')">+ Cone</button>
-        <button (click)="add('torus')">+ Torus</button>
-        <span class="sep"></span>
-        <button [class.on]="mode() === 'translate'" (click)="setMode('translate')" title="W">Move</button>
-        <button [class.on]="mode() === 'rotate'" (click)="setMode('rotate')" title="E">Rotate</button>
-        <button [class.on]="mode() === 'scale'" (click)="setMode('scale')" title="R">Scale</button>
-        <span class="sep"></span>
-        <label>Color
-          <input type="color" [value]="color()" (input)="setColor($any($event.target).value)" />
-        </label>
-        <button (click)="scene.copy()" [disabled]="!info() || info()!.kind === 'light'" title="Ctrl+C">Copy</button>
-        <button (click)="scene.paste()" title="Ctrl+V">Paste</button>
-        <button (click)="scene.duplicate()" [disabled]="!info() || info()!.kind === 'light'" title="Ctrl+D">Duplicate</button>
-        <button class="danger" (click)="scene.deleteSelected()" [disabled]="!info()" title="Delete">Delete</button>
+      <div tools class="topstack">
+        <div class="menubar">
+          <div class="menus">
+            <app-file-menu [formats]="exportFormats" [serverFormats]="serverFormats()" newLabel="New scene"
+                           (newDoc)="newDoc()" (library)="frame.libraryOpen.set(true)"
+                           (save)="save()" (saveAs)="save(true)" (exportAs)="exportAs($event)" />
+          </div>
+        </div>
+        <div class="row">
+          <button (click)="add('box')">+ Cube</button>
+          <button (click)="add('sphere')">+ Sphere</button>
+          <button (click)="add('cylinder')">+ Cylinder</button>
+          <button (click)="add('cone')">+ Cone</button>
+          <button (click)="add('torus')">+ Torus</button>
+          <span class="sep"></span>
+          <button [class.on]="mode() === 'translate'" (click)="setMode('translate')" title="W">Move</button>
+          <button [class.on]="mode() === 'rotate'" (click)="setMode('rotate')" title="E">Rotate</button>
+          <button [class.on]="mode() === 'scale'" (click)="setMode('scale')" title="R">Scale</button>
+          <span class="sep"></span>
+          <label>Color
+            <input type="color" [value]="color()" (input)="setColor($any($event.target).value)" />
+          </label>
+          <button (click)="scene.copy()" [disabled]="!info() || info()!.kind === 'light'" title="Ctrl+C">Copy</button>
+          <button (click)="scene.paste()" title="Ctrl+V">Paste</button>
+          <button (click)="scene.duplicate()" [disabled]="!info() || info()!.kind === 'light'" title="Ctrl+D">Duplicate</button>
+          <button class="danger" (click)="scene.deleteSelected()" [disabled]="!info()" title="Delete">Delete</button>
+        </div>
       </div>
 
       <div class="fill">
@@ -104,14 +111,14 @@ const EXPORTS: ExportFormat[] = [
     </app-editor-frame>
   `,
 })
-export class ModelEditorComponent implements OnInit, AfterViewInit, OnDestroy {
+export class ModelEditorComponent implements OnInit, AfterViewInit, OnDestroy , UnsavedWork{
   private api = inject(AssetService);
   private hostRef = viewChild.required<ElementRef<HTMLDivElement>>('host');
 
   /** Public so the template can call copy / paste / duplicate / delete directly. */
   readonly scene = new ModelScene(inject(NgZone));
 
-  readonly exports = EXPORTS;
+  readonly exportFormats = EXPORTS;
   readonly axes = [0, 1, 2] as const;
   readonly groups: { id: TransformGroup; label: string; step: number }[] = [
     { id: 'position', label: 'Position', step: 0.1 },
@@ -121,7 +128,6 @@ export class ModelEditorComponent implements OnInit, AfterViewInit, OnDestroy {
 
   current = signal<Asset | null>(null);
   status = signal('');
-  docName = signal('');
 
   mode = signal<Mode>('translate');
   color = signal('#3b6cf6');
@@ -147,6 +153,7 @@ export class ModelEditorComponent implements OnInit, AfterViewInit, OnDestroy {
       if (info?.color) this.color.set(info.color); // the colour box follows the selection
     };
     this.scene.init(this.hostRef().nativeElement);
+    this.markSaved();
   }
 
   ngOnDestroy() {
@@ -215,7 +222,7 @@ export class ModelEditorComponent implements OnInit, AfterViewInit, OnDestroy {
       this.status.set('Add something to the scene first.');
       return;
     }
-    const base = safeFileName(this.docName() || this.current()?.name || 'model');
+    const base = safeFileName(this.current()?.name || 'model');
 
     try {
       if (format === 'glb') {
@@ -249,6 +256,7 @@ export class ModelEditorComponent implements OnInit, AfterViewInit, OnDestroy {
         try {
           await this.scene.loadGlb(await blob.arrayBuffer());
           this.current.set(asset);
+          this.markSaved();
           this.status.set(`Opened “${asset.name}”`);
         } catch {
           this.status.set('That file could not be read as a 3D model.');
@@ -258,29 +266,51 @@ export class ModelEditorComponent implements OnInit, AfterViewInit, OnDestroy {
     });
   }
 
-  async save(name: string) {
+  async save(saveAs = false): Promise<boolean> {
+    const target = await saveTarget(this.current(), saveAs);
+    if (!target) return false;
     try {
+      const snapshot = this.scene.exportGltf();
       const blob = new Blob([await this.scene.exportGlb()], { type: 'model/gltf-binary' });
-      this.api.save({ id: this.current()?.id, kind: 'model', name, blob, filename: 'asset.glb' }).subscribe({
-        next: asset => {
-          this.current.set(asset);
-          this.status.set(`Saved “${asset.name}”`);
-        },
-        error: async err => this.status.set(`Save failed: ${await describeError(err)}`),
-      });
+      const asset = await firstValueFrom(this.api.save({ ...target, kind: 'model', blob, filename: 'asset.glb' }));
+      this.current.set(asset);
+      this.markSaved(snapshot);
+      this.status.set(`Saved “${asset.name}”`);
+      return true;
     } catch (err) {
-      this.status.set(`Export failed: ${(err as Error).message}`);
+      this.status.set(`Save failed: ${await describeError(err)}`);
+      return false;
     }
+  }
+
+  // --- unsaved changes -------------------------------------------------------
+
+  /** The scene (as glTF text) as last saved, opened or started. Preview lights are not part of it. */
+  private savedScene: Promise<string> = Promise.resolve('');
+  private detached = false;
+
+  private markSaved(snapshot = this.scene.exportGltf()) {
+    this.savedScene = snapshot;
+    this.detached = false;
+  }
+
+  async hasUnsavedChanges(): Promise<boolean> {
+    if (this.detached) return !this.scene.isEmpty;
+    return (await this.scene.exportGltf()) !== (await this.savedScene);
   }
 
   newDoc() {
     this.scene.clearContent();
     this.current.set(null);
+    this.markSaved();
     this.status.set('New scene');
   }
 
   onDeleted(id: string) {
-    if (this.current()?.id === id) this.current.set(null);
+    if (this.current()?.id === id) {
+      this.current.set(null);
+      this.detached = true; // the only saved copy is gone
+    }
     this.status.set('Deleted');
   }
 }
