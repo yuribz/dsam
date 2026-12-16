@@ -1,0 +1,210 @@
+<app-editor-frame #frame [doc]="doc">
+
+  <div tools class="topstack">
+    <div class="menubar">
+      <div class="menus">
+        <app-file-menu [doc]="doc" [menus]="menus" (library)="frame.libraryOpen.set(true)">
+          <label exportOption class="menu-item" title="Pixel size of PNG/JPEG/WebP/BMP/GIF exports. SVG is always resolution-independent.">Export scale
+            <select [value]="scale()" (change)="scale.set(+$any($event.target).value)">
+              <option value="1" [selected]="scale() === 1">1× ({{ canvasWidth }}×{{ canvasHeight }})</option>
+              <option value="2" [selected]="scale() === 2">2×</option>
+              <option value="4" [selected]="scale() === 4">4×</option>
+            </select>
+          </label>
+        </app-file-menu>
+        <app-menu label="Object" [menus]="menus">
+          @for (op of booleanOps; track op.id) {
+            <button class="menu-item" [disabled]="selected().length < 2" (click)="combine(op.id)">{{ op.label }}</button>
+          }
+          <button class="menu-item" [disabled]="shapes().length === 0" (click)="clear()">Clear all</button>
+        </app-menu>
+        <app-menu label="Selection" [menus]="menus">
+          <button class="menu-item" (click)="selectAll()">Select all <kbd>Ctrl+A</kbd></button>
+          <button class="menu-item" [disabled]="!selected().length" (click)="deselect()">Deselect <kbd>Esc</kbd></button>
+          <button class="menu-item" [disabled]="!selected().length" (click)="deleteSelection()">Delete selection <kbd>Del</kbd></button>
+        </app-menu>
+        <app-menu label="Settings" [menus]="menus">
+          <button class="menu-item" (click)="showHelp.set(!showHelp())">Keyboard shortcuts <kbd>?</kbd></button>
+        </app-menu>
+      </div>
+      <span class="grow"></span>
+      <button class="ghost zoom-level" (click)="zoom.reset()" title="Wheel zooms; middle-drag or Space+drag pans. Click for 100%.">{{ zoom.percent() }}%</button>
+      <span class="muted">{{ shapes().length }} shapes</span>
+      <button class="icon-btn" (click)="undo()" [disabled]="!history.canUndo()" title="Undo (Ctrl+Z)" aria-label="Undo">
+        <app-icon name="undo" />
+      </button>
+      <button class="icon-btn" (click)="redo()" [disabled]="!history.canRedo()" title="Redo (Ctrl+Shift+Z)" aria-label="Redo">
+        <app-icon name="redo" />
+      </button>
+    </div>
+
+    <div class="ribbon">
+      <app-color-bar primaryLabel="Stroke" secondaryLabel="Fill"
+                     [primary]="stroke()" (primaryChange)="stroke.set($event)"
+                     [secondary]="fill()" (secondaryChange)="fill.set($event); useFill = true"
+                     [(active)]="activeColor" />
+      <div class="props" aria-label="Tool properties">
+        <span class="props-title">{{ toolLabel() }}</span>
+
+        @if (tool() === 'select') {
+          <span class="muted">
+            {{ selected().length ? selected().length + ' selected. Drag to move.' : 'Click or drag a box to select. Shift adds.' }}
+          </span>
+        } @else if (tool() === 'node') {
+          <div class="opts-group">
+            <button [disabled]="!selectedNodes().length" title="Give the selected nodes curve handles" (click)="setSmooth(true)">Smooth</button>
+            <button [disabled]="!selectedNodes().length" title="Remove the selected nodes’ curve handles" (click)="setSmooth(false)">Corner</button>
+            <button [disabled]="!selectedNodes().length" title="Delete the selected nodes (Del)" (click)="deleteSelectedNodes()">Delete</button>
+          </div>
+          <span class="muted">
+            {{ !selected().length ? 'Click a shape to see its nodes' : selectedNodes().length ? selectedNodes().length + ' nodes selected' : 'Click or drag a box to select nodes' }}
+          </span>
+        } @else if (tool() === 'builder') {
+          <div class="opts-group">
+            @for (op of booleanOps; track op.id) {
+              <button [disabled]="selected().length < 2" [title]="op.hint" (click)="combine(op.id)">{{ op.label }}</button>
+            }
+          </div>
+          <span class="muted">
+            {{ selected().length ? selected().length + ' selected' : 'Click shapes to select them' }}
+          </span>
+        } @else if (tool() === 'eraser') {
+          <span class="muted">Click a shape to delete it</span>
+        } @else {
+          @if (tool() === 'rect' || tool() === 'ellipse' || tool() === 'curve') {
+            <label><input type="checkbox" [(ngModel)]="useFill" /> Fill</label>
+          }
+          <label class="opts-row">Width
+            <input type="range" min="1" max="40" [(ngModel)]="width" />
+            <span class="val">{{ width }}</span>
+          </label>
+          @if (tool() === 'curve') {
+            <span class="muted">Click: corner. Drag: curve. Click the first point to close, Enter to finish.</span>
+          }
+        }
+      </div>
+    </div>
+  </div>
+
+  <div class="fill ws">
+    <app-toolbox [tools]="tools" [active]="tool()" (pick)="setTool($event)" />
+
+    <div class="scroller" appZoom #zoom="appZoom">
+      <svg
+        #svg
+        class="vec"
+        [attr.viewBox]="'0 0 ' + canvasWidth + ' ' + canvasHeight"
+        [attr.width]="canvasWidth"
+        [attr.height]="canvasHeight"
+        (pointerdown)="down($event)"
+        (pointermove)="move($event)"
+        (pointerup)="up()"
+        (pointercancel)="up()">
+        <rect width="100%" height="100%" fill="#5e5e6e" pointer-events="none" />
+        @for (shape of drawn(); track $index; let i = $index) {
+          @switch (shape.kind) {
+            @case ('pen') {
+              <path [attr.d]="penPathD(shape)" [attr.stroke]="shape.stroke" [attr.stroke-width]="shape.width"
+                    fill="none" stroke-linecap="round" stroke-linejoin="round"
+                    [attr.pointer-events]="hitArea()"
+                    [attr.data-erasable]="clickable(i)"
+                    (pointerdown)="shapeDown($event, i)" />
+            }
+            @case ('line') {
+              <line [attr.x1]="shape.pts[0].x" [attr.y1]="shape.pts[0].y" [attr.x2]="shape.pts[1].x" [attr.y2]="shape.pts[1].y"
+                    [attr.stroke]="shape.stroke" [attr.stroke-width]="shape.width" stroke-linecap="round"
+                    [attr.data-erasable]="tool() === 'eraser' ? '' : null"
+                    (pointerdown)="shapeDown($event, i)" />
+            }
+            @case ('rect') {
+              @let box = boundingBox(shape);
+              <rect [attr.x]="box.x" [attr.y]="box.y" [attr.width]="box.w" [attr.height]="box.h"
+                    [attr.stroke]="shape.stroke" [attr.stroke-width]="shape.width" [attr.fill]="shape.fill ?? 'none'"
+                    stroke-linejoin="round"
+                    [attr.pointer-events]="hitArea()"
+                    [attr.data-erasable]="clickable(i)"
+                    (pointerdown)="shapeDown($event, i)" />
+            }
+            @case ('ellipse') {
+              @let box = boundingBox(shape);
+              <ellipse [attr.cx]="box.x + box.w / 2" [attr.cy]="box.y + box.h / 2"
+                       [attr.rx]="box.w / 2" [attr.ry]="box.h / 2"
+                       [attr.stroke]="shape.stroke" [attr.stroke-width]="shape.width" [attr.fill]="shape.fill ?? 'none'"
+                       [attr.pointer-events]="hitArea()"
+                       [attr.data-erasable]="clickable(i)"
+                       (pointerdown)="shapeDown($event, i)" />
+            }
+            @case ('bezier') {
+              <path [attr.d]="outlinePathD(shape)" [attr.stroke]="shape.stroke" [attr.stroke-width]="shape.width"
+                    [attr.fill]="shape.fill ?? 'none'" fill-rule="evenodd" stroke-linecap="round" stroke-linejoin="round"
+                    [attr.pointer-events]="hitArea()"
+                    [attr.data-erasable]="clickable(i)"
+                    (pointerdown)="shapeDown($event, i)" />
+            }
+            @case ('path') {
+              <path [attr.d]="ringsPathD(shape.rings!)" [attr.stroke]="shape.stroke" [attr.stroke-width]="shape.width"
+                    [attr.fill]="shape.fill ?? 'none'" fill-rule="evenodd" stroke-linecap="round" stroke-linejoin="round"
+                    [attr.pointer-events]="hitArea()"
+                    [attr.data-erasable]="clickable(i)"
+                    (pointerdown)="shapeDown($event, i)" />
+            }
+          }
+        }
+
+        <!-- Invisible copies that catch the pointer, widened so thin strokes are easy to hit. -->
+        @if (tool() === 'select' || tool() === 'node') {
+          @for (shape of shapes(); track $index; let i = $index) {
+            <path class="hit" [attr.data-hit]="i" [attr.d]="outlinePathD(shape)" stroke="transparent"
+                  [attr.stroke-width]="hitWidth(shape, zoom.level())" [attr.fill]="shape.fill ? 'transparent' : 'none'"
+                  fill-rule="evenodd" stroke-linecap="round" stroke-linejoin="round" />
+          }
+        }
+
+        <!-- Selection outlines. In the builder, the lowest one (the base for Subtract) is orange. -->
+        @for (d of outlines(); track $index; let first = $first) {
+          <path [attr.d]="d" fill="none" [attr.stroke]="first && tool() === 'builder' ? '#f08c00' : '#3b6cf6'" stroke-width="2"
+                [attr.stroke-dasharray]="tool() === 'node' ? null : '6 4'" vector-effect="non-scaling-stroke" pointer-events="none" />
+        }
+
+        @if (tool() === 'node') {
+          @for (node of nodeViews(); track node.key) {
+            @for (handle of node.handles; track handle.side) {
+              <line [attr.x1]="node.x" [attr.y1]="node.y" [attr.x2]="handle.x" [attr.y2]="handle.y" stroke="#3b6cf6"
+                    stroke-width="1" vector-effect="non-scaling-stroke" pointer-events="none" />
+              <circle class="grip" [attr.data-handle]="node.key + ',' + handle.side" [attr.cx]="handle.x" [attr.cy]="handle.y"
+                      [attr.r]="4 / zoom.level()" fill="#fff" stroke="#3b6cf6" stroke-width="1.5" vector-effect="non-scaling-stroke" />
+            }
+          }
+          @for (node of nodeViews(); track node.key) {
+            <rect class="grip" [attr.data-node]="node.key" [attr.x]="node.x - 4.5 / zoom.level()" [attr.y]="node.y - 4.5 / zoom.level()"
+                  [attr.width]="9 / zoom.level()" [attr.height]="9 / zoom.level()" [attr.fill]="node.on ? '#3b6cf6' : '#fff'"
+                  stroke="#3b6cf6" stroke-width="1.5" vector-effect="non-scaling-stroke" />
+          }
+        }
+
+        @if (curve(); as placed) {
+          <path [attr.d]="curvePreview()" fill="none" [attr.stroke]="stroke()" [attr.stroke-width]="width"
+                stroke-linecap="round" stroke-linejoin="round" pointer-events="none" />
+          @for (node of placed; track $index) {
+            @if (node.out) {
+              <line [attr.x1]="node.in!.x" [attr.y1]="node.in!.y" [attr.x2]="node.out.x" [attr.y2]="node.out.y" stroke="#3b6cf6"
+                    stroke-width="1" vector-effect="non-scaling-stroke" pointer-events="none" />
+            }
+            <rect [attr.x]="node.x - 4 / zoom.level()" [attr.y]="node.y - 4 / zoom.level()" pointer-events="none"
+                  [attr.width]="8 / zoom.level()" [attr.height]="8 / zoom.level()" [attr.fill]="$first ? '#f08c00' : '#fff'"
+                  stroke="#3b6cf6" stroke-width="1.5" vector-effect="non-scaling-stroke" />
+          }
+        }
+
+        @if (marquee(); as box) {
+          <rect [attr.x]="box.x" [attr.y]="box.y" [attr.width]="box.w" [attr.height]="box.h" fill="#3b6cf6" fill-opacity="0.08"
+                stroke="#3b6cf6" stroke-width="1" vector-effect="non-scaling-stroke" pointer-events="none" />
+        }
+      </svg>
+    </div>
+
+    @if (showHelp()) {
+      <app-shortcut-help [shortcuts]="shortcuts" />
+    }
+  </div>
+</app-editor-frame>
