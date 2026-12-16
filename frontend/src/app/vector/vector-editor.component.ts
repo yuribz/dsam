@@ -1,15 +1,17 @@
-import { firstValueFrom } from 'rxjs';
 import { Component, ElementRef, HostListener, OnInit, computed, inject, signal, viewChild } from '@angular/core';
 import { FormsModule } from '@angular/forms';
-import { Asset, AssetService } from '../core/asset.service';
-import { downloadBlob, safeFileName } from '../core/download';
-import { describeError } from '../core/errors';
-import { UnsavedWork, saveTarget } from '../core/unsaved';
+import { AssetService } from '../core/asset.service';
+import { EditorDocument } from '../core/editor-document';
+import { IMAGE_EXPORTS } from '../core/export-formats';
 import { exportImage, rasterizeSvg } from '../core/image-export';
+import { isTyping } from '../core/keyboard';
+import { MenuState } from '../core/menu-state';
+import { UnsavedWork } from '../core/unsaved';
 import { ColorBarComponent } from '../shared/color-bar.component';
 import { EditorFrameComponent } from '../shared/editor-frame.component';
-import { ExportFormat, FileMenuComponent, IMAGE_EXPORTS } from '../shared/file-menu.component';
+import { FileMenuComponent } from '../shared/file-menu.component';
 import { IconComponent } from '../shared/icon.component';
+import { MenuComponent } from '../shared/menu.component';
 import { ZoomDirective } from '../shared/zoom.directive';
 import { BooleanOp, Point, Region, booleanOp } from './boolean';
 import {
@@ -53,9 +55,6 @@ const H = 600;
 /** How many straight edges stand in for an ellipse in boolean operations. */
 const ELLIPSE_STEPS = 128;
 
-const isTyping = (t: EventTarget | null) =>
-  t instanceof HTMLInputElement || t instanceof HTMLTextAreaElement || t instanceof HTMLSelectElement;
-
 function moveNode(n: PathNode, dx: number, dy: number): PathNode {
   return translateSubs([{ closed: false, nodes: [n] }], dx, dy)[0].nodes[0];
 }
@@ -89,26 +88,14 @@ function flattenOpen(subs: Subpath[]): Point[][] {
 
 @Component({
   selector: 'app-vector-editor',
-  imports: [FormsModule, EditorFrameComponent, FileMenuComponent, ColorBarComponent, IconComponent, ZoomDirective],
+  imports: [FormsModule, EditorFrameComponent, FileMenuComponent, MenuComponent, ColorBarComponent, IconComponent, ZoomDirective],
   template: `
-    <app-editor-frame
-      #frame
-      [kind]="'vector'"
-      [current]="current()"
-      [status]="status()"
-      (open)="openAsset($event)"
-      (deleted)="onDeleted($event)">
+    <app-editor-frame #frame [doc]="doc">
 
       <div tools class="topstack">
         <div class="menubar">
           <div class="menus">
-            @if (openMenu() && openMenu() !== 'File') {
-              <div class="menu-backdrop" (click)="closeMenu()"></div>
-            }
-            <app-file-menu [formats]="exportFormats" [serverFormats]="serverFormats()"
-                           newLabel="New drawing" [open]="openMenu() === 'File'" (openChange)="openMenu.set($event ? 'File' : null)"
-                           (newDoc)="newDoc()" (library)="frame.libraryOpen.set(true)"
-                           (save)="save()" (saveAs)="save(true)" (exportAs)="exportAs($event)">
+            <app-file-menu [doc]="doc" [menus]="menus" (library)="frame.libraryOpen.set(true)">
               <label exportOption class="menu-item" title="Pixel size of PNG/JPEG/WebP/BMP/GIF exports. SVG is always resolution-independent.">Export scale
                 <select [value]="scale()" (change)="scale.set(+$any($event.target).value)">
                   <option value="1" [selected]="scale() === 1">1× ({{ W }}×{{ H }})</option>
@@ -117,31 +104,20 @@ function flattenOpen(subs: Subpath[]): Point[][] {
                 </select>
               </label>
             </app-file-menu>
-            @for (m of menus; track m) {
-              <div class="menu-wrap">
-                <button [class.on]="openMenu() === m" [attr.aria-expanded]="openMenu() === m" (click)="toggleMenu(m)">{{ m }}</button>
-                @if (openMenu() === m) {
-                  <div class="menu-pop" role="menu">
-                    @switch (m) {
-                      @case ('Object') {
-                        @for (o of booleanOps; track o.id) {
-                          <button class="menu-item" [disabled]="selected().length < 2" (click)="combine(o.id); closeMenu()">{{ o.label }}</button>
-                        }
-                        <button class="menu-item" [disabled]="shapes().length === 0" (click)="clear(); closeMenu()">Clear all</button>
-                      }
-                      @case ('Selection') {
-                        <button class="menu-item" (click)="selectAll(); closeMenu()">Select all <kbd>Ctrl+A</kbd></button>
-                        <button class="menu-item" [disabled]="!selected().length" (click)="deselect(); closeMenu()">Deselect <kbd>Esc</kbd></button>
-                        <button class="menu-item" [disabled]="!selected().length" (click)="deleteSelection(); closeMenu()">Delete selection <kbd>Del</kbd></button>
-                      }
-                      @case ('Settings') {
-                        <button class="menu-item" (click)="showHelp.set(!showHelp()); closeMenu()">Keyboard shortcuts <kbd>?</kbd></button>
-                      }
-                    }
-                  </div>
-                }
-              </div>
-            }
+            <app-menu label="Object" [menus]="menus">
+              @for (o of booleanOps; track o.id) {
+                <button class="menu-item" [disabled]="selected().length < 2" (click)="combine(o.id)">{{ o.label }}</button>
+              }
+              <button class="menu-item" [disabled]="shapes().length === 0" (click)="clear()">Clear all</button>
+            </app-menu>
+            <app-menu label="Selection" [menus]="menus">
+              <button class="menu-item" (click)="selectAll()">Select all <kbd>Ctrl+A</kbd></button>
+              <button class="menu-item" [disabled]="!selected().length" (click)="deselect()">Deselect <kbd>Esc</kbd></button>
+              <button class="menu-item" [disabled]="!selected().length" (click)="deleteSelection()">Delete selection <kbd>Del</kbd></button>
+            </app-menu>
+            <app-menu label="Settings" [menus]="menus">
+              <button class="menu-item" (click)="showHelp.set(!showHelp())">Keyboard shortcuts <kbd>?</kbd></button>
+            </app-menu>
           </div>
           <span class="grow"></span>
           <button class="ghost zoom-level" (click)="zoom.reset()" title="Wheel zooms; middle-drag or Space+drag pans. Click for 100%.">{{ zoom.percent() }}%</button>
@@ -379,13 +355,9 @@ export class VectorEditorComponent implements OnInit , UnsavedWork{
     { id: 'intersect', label: 'Intersect', hint: 'Keep only where all selected shapes overlap' },
     { id: 'exclude', label: 'Exclude', hint: 'Keep everything except the overlaps' },
   ];
-  readonly menus = ['Object', 'Selection', 'Settings'] as const;
-
-  current = signal<Asset | null>(null);
-  status = signal('');
+  readonly menus = new MenuState();
   tool = signal<Tool>('pen');
   readonly toolLabel = computed(() => this.tools.find(t => t.id === this.tool())?.label ?? '');
-  openMenu = signal<string | null>(null);
   showHelp = signal(false);
 
   shapes = signal<Shape[]>([]);
@@ -505,7 +477,7 @@ export class VectorEditorComponent implements OnInit , UnsavedWork{
     } else if (this.tool() === 'builder') {
       e.stopPropagation();
       if (!this.region(this.shapes()[index])) {
-        this.status.set('Only closed shapes can be combined');
+        this.doc.status.set('Only closed shapes can be combined');
         return;
       }
       this.toggleSelected(index);
@@ -801,12 +773,12 @@ export class VectorEditorComponent implements OnInit , UnsavedWork{
     if (picked.length < 2) return;
     const shapes = this.shapes();
     if (picked.some(i => !this.region(shapes[i]))) {
-      this.status.set('Only closed shapes can be combined');
+      this.doc.status.set('Only closed shapes can be combined');
       return;
     }
     const rings = booleanOp(picked.map(i => this.region(shapes[i])!), op);
     if (!rings.length) {
-      this.status.set('Nothing would be left, so the shapes were kept');
+      this.doc.status.set('Nothing would be left, so the shapes were kept');
       return;
     }
     const base = shapes[picked[0]];
@@ -815,7 +787,7 @@ export class VectorEditorComponent implements OnInit , UnsavedWork{
     next.splice(picked[0], 0, { kind: 'path', pts: [], rings, stroke: base.stroke, fill: base.fill, width: base.width });
     this.commit(next);
     this.selected.set([picked[0]]);
-    this.status.set(`${this.booleanOps.find(o => o.id === op)!.label} done`);
+    this.doc.status.set(`${this.booleanOps.find(o => o.id === op)!.label} done`);
   }
 
   selectAll() {
@@ -894,15 +866,7 @@ export class VectorEditorComponent implements OnInit , UnsavedWork{
     this.future.set([]);
   }
 
-  // --- menu bar + keyboard -------------------------------------------------------
-
-  toggleMenu(name: string) {
-    this.openMenu.set(this.openMenu() === name ? null : name);
-  }
-
-  closeMenu() {
-    this.openMenu.set(null);
-  }
+  // --- keyboard -------------------------------------------------------
 
   @HostListener('document:keydown', ['$event'])
   onKey(e: KeyboardEvent) {
@@ -954,7 +918,7 @@ export class VectorEditorComponent implements OnInit , UnsavedWork{
         this.nudge(k === 'arrowleft' ? -step : k === 'arrowright' ? step : 0, k === 'arrowup' ? -step : k === 'arrowdown' ? step : 0);
         break;
       }
-      case 'escape': this.closeMenu(); this.cancelCurve(); this.deselect(); break;
+      case 'escape': this.menus.close(); this.cancelCurve(); this.deselect(); break;
       case '?': this.showHelp.set(!this.showHelp()); break;
     }
   }
@@ -1077,97 +1041,42 @@ export class VectorEditorComponent implements OnInit , UnsavedWork{
     return out;
   }
 
-  // --- load / save -----------------------------------------------------------
+  // --- file: open, save, export ----------------------------------------------
 
-  openAsset(asset: Asset) {
-    this.api.download(asset).subscribe({
-      next: async blob => {
-        this.reset(this.fromSvg(await blob.text()));
-        this.current.set(asset);
-        this.markSaved();
-        this.status.set(`Opened “${asset.name}”`);
-      },
-      error: err => this.status.set(`Open failed: ${err.message}`),
-    });
-  }
-
-  // --- export ----------------------------------------------------------------
-
-  /** SVG as-is, then raster formats (the browser draws the SVG; BMP/GIF are finished by the server). */
-  readonly exportFormats: ExportFormat[] = [{ id: 'svg', label: 'SVG' }, ...IMAGE_EXPORTS];
+  /** Pixel scale of raster exports (PNG, JPEG, ...). SVG is resolution-independent. */
   scale = signal(1);
-  serverFormats = signal<string[] | null>(null);
+
+  /** The drawing's file life cycle. Its snapshot is the drawing as SVG text. */
+  readonly doc = new EditorDocument<string>({
+    kind: 'vector',
+    convertKind: 'image',
+    // SVG as is, then raster formats: the browser draws the SVG, the server finishes BMP/GIF.
+    exportFormats: [{ id: 'svg', label: 'SVG' }, ...IMAGE_EXPORTS],
+    untitledName: 'drawing',
+    newLabel: 'New drawing',
+    saveFileName: 'asset.svg',
+    load: async blob => this.reset(this.fromSvg(await blob.text())),
+    encode: async () => new Blob([this.toSvg()], { type: 'image/svg+xml' }),
+    exportFile: async format => format === 'svg'
+      ? new Blob([this.toSvg()], { type: 'image/svg+xml' })
+      : exportImage(this.api, await rasterizeSvg(this.toSvg(), W, H, this.scale()), format),
+    clear: () => this.reset([]),
+    snapshot: () => this.toSvg(),
+    isUnchanged: (saved, now) => saved === now,
+    isEmpty: () => this.shapes().length === 0,
+    finishPendingWork: () => this.finishCurve(),
+    hasPendingWork: () => (this.curve()?.length ?? 0) > 1,
+  });
 
   ngOnInit() {
-    this.markSaved();
-    this.api.converters().subscribe({
-      next: c => this.serverFormats.set(c.image?.formats ?? []),
-      error: () => this.serverFormats.set([]),
-    });
+    this.doc.markSaved();
   }
 
-  async exportAs(format: string) {
-    this.finishCurve();
-    const base = safeFileName(this.current()?.name || 'drawing');
-    try {
-      this.status.set(`Exporting ${format.toUpperCase()}…`);
-      const svg = this.toSvg();
-      const blob = format === 'svg'
-        ? new Blob([svg], { type: 'image/svg+xml' })
-        : await exportImage(this.api, await rasterizeSvg(svg, W, H, this.scale()), format);
-      downloadBlob(blob, `${base}.${format}`);
-      this.status.set(`Exported ${base}.${format}`);
-    } catch (err) {
-      this.status.set(`Export failed: ${await describeError(err)}`);
-    }
+  hasUnsavedChanges() {
+    return this.doc.hasUnsavedChanges();
   }
 
-  async save(saveAs = false): Promise<boolean> {
-    this.finishCurve();
-    const target = await saveTarget(this.current(), saveAs);
-    if (!target) return false;
-    try {
-      const svg = this.toSvg();
-      const blob = new Blob([svg], { type: 'image/svg+xml' });
-      const asset = await firstValueFrom(this.api.save({ ...target, kind: 'vector', blob, filename: 'asset.svg' }));
-      this.current.set(asset);
-      this.markSaved(svg);
-      this.status.set(`Saved “${asset.name}”`);
-      return true;
-    } catch (err) {
-      this.status.set(`Save failed: ${await describeError(err)}`);
-      return false;
-    }
-  }
-
-  // --- unsaved changes -------------------------------------------------------
-
-  /** The drawing as last saved, opened or started. */
-  private savedSvg = '';
-  private detached = false;
-
-  private markSaved(svg = this.toSvg()) {
-    this.savedSvg = svg;
-    this.detached = false;
-  }
-
-  hasUnsavedChanges(): boolean {
-    if ((this.curve()?.length ?? 0) > 1) return true;
-    return this.detached ? this.shapes().length > 0 : this.toSvg() !== this.savedSvg;
-  }
-
-  newDoc() {
-    this.current.set(null);
-    this.reset([]);
-    this.markSaved();
-    this.status.set('New drawing');
-  }
-
-  onDeleted(id: string) {
-    if (this.current()?.id === id) {
-      this.current.set(null);
-      this.detached = true; // the only saved copy is gone
-    }
-    this.status.set('Deleted');
+  save() {
+    return this.doc.save();
   }
 }

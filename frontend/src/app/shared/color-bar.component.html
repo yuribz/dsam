@@ -1,13 +1,15 @@
 <div class="colorbar" role="group" aria-label="Colors">
-  <button class="cb-slot" [class.active]="active() === 'primary'" [attr.aria-pressed]="active() === 'primary'"
+  <button class="cb-slot" [class.active]="!single() && active() === 'primary'" [attr.aria-pressed]="active() === 'primary'"
           (click)="active.set('primary')">
     <span class="cb-color" [style.background]="primary()"></span>{{ primaryLabel() }}
   </button>
-  <button class="cb-slot" [class.active]="active() === 'secondary'" [attr.aria-pressed]="active() === 'secondary'"
-          (click)="active.set('secondary')">
-    <span class="cb-color" [style.background]="secondary()"></span>{{ secondaryLabel() }}
-  </button>
-  <button class="cb-swap" title="Swap colors (X)" aria-label="Swap colors" (click)="swap()">⇄</button>
+  @if (!single()) {
+    <button class="cb-slot" [class.active]="active() === 'secondary'" [attr.aria-pressed]="active() === 'secondary'"
+            (click)="active.set('secondary')">
+      <span class="cb-color" [style.background]="secondary()"></span>{{ secondaryLabel() }}
+    </button>
+    <button class="cb-swap" title="Swap colors (X)" aria-label="Swap colors" (click)="swap()">⇄</button>
+  }
 
   <div class="cb-palette">
     @for (c of palette; track c) {

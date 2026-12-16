@@ -3,38 +3,30 @@ import {
 } from '@angular/core';
 import { firstValueFrom } from 'rxjs';
 import { Asset, AssetService } from '../core/asset.service';
-import { downloadBlob, safeFileName } from '../core/download';
+import { EditorDocument } from '../core/editor-document';
 import { describeError } from '../core/errors';
-import { UnsavedWork, saveTarget } from '../core/unsaved';
+import { isTyping } from '../core/keyboard';
+import { MenuState } from '../core/menu-state';
+import { UnsavedWork } from '../core/unsaved';
 import { EditorFrameComponent } from '../shared/editor-frame.component';
-import { ExportFormat, FileMenuComponent } from '../shared/file-menu.component';
+import { FileMenuComponent } from '../shared/file-menu.component';
 import {
   Clip, Track, applyEffects, audibleTracks, dbToGain, decodeClip, duration, encodeWav, mixdown, normalize,
   peakOf, removeRange, slice, timelineLength, waveformPeaks, frames,
 } from './audio-engine';
 
 const LANE_HEIGHT = 96; // keep in sync with .lanes in styles.css
-const isTyping = (t: EventTarget | null) =>
-  t instanceof HTMLInputElement || t instanceof HTMLTextAreaElement || t instanceof HTMLSelectElement;
 
 @Component({
   selector: 'app-audio-editor',
   imports: [EditorFrameComponent, FileMenuComponent],
   template: `
-    <app-editor-frame
-      #frame
-      [kind]="'audio'"
-      [current]="current()"
-      [status]="status()"
-      (open)="openAsset($event)"
-      (deleted)="onDeleted($event)">
+    <app-editor-frame #frame [doc]="doc">
 
       <div tools class="topstack">
         <div class="menubar">
           <div class="menus">
-            <app-file-menu [formats]="exportFormats" [serverFormats]="serverFormats()" newLabel="New project"
-                           (newDoc)="newDoc()" (library)="frame.libraryOpen.set(true)"
-                           (save)="save()" (saveAs)="save(true)" (exportAs)="exportAs($event)" />
+            <app-file-menu [doc]="doc" [menus]="menus" (library)="frame.libraryOpen.set(true)" />
           </div>
         </div>
         <div class="row">
@@ -151,8 +143,7 @@ export class AudioEditorComponent implements OnInit, OnDestroy , UnsavedWork{
 
   readonly laneHeight = LANE_HEIGHT;
 
-  current = signal<Asset | null>(null);
-  status = signal('');
+  readonly menus = new MenuState();
   library = signal<Asset[]>([]);
 
   tracks = signal<Track[]>([]);
@@ -209,10 +200,7 @@ export class AudioEditorComponent implements OnInit, OnDestroy , UnsavedWork{
 
   ngOnInit() {
     this.refreshLibrary();
-    this.api.converters().subscribe({
-      next: c => this.serverFormats.set(c.audio?.formats ?? []),
-      error: () => this.serverFormats.set([]),
-    });
+    this.doc.markSaved();
   }
 
   ngOnDestroy() {
@@ -251,9 +239,9 @@ export class AudioEditorComponent implements OnInit, OnDestroy , UnsavedWork{
       recorder.start();
       this.recorder = recorder;
       this.recording.set(true);
-      this.status.set('Recording…');
+      this.doc.status.set('Recording…');
     } catch {
-      this.status.set('Microphone access was denied or is unavailable.');
+      this.doc.status.set('Microphone access was denied or is unavailable.');
     }
   }
 
@@ -280,7 +268,7 @@ export class AudioEditorComponent implements OnInit, OnDestroy , UnsavedWork{
     if (!asset) return;
     this.api.download(asset).subscribe({
       next: blob => void this.addBlob(blob, asset.name),
-      error: async err => this.status.set(`Could not add: ${await describeError(err)}`),
+      error: async err => this.doc.status.set(`Could not add: ${await describeError(err)}`),
     });
   }
 
@@ -290,9 +278,9 @@ export class AudioEditorComponent implements OnInit, OnDestroy , UnsavedWork{
       const track: Track = { id: ++this.nextId, name, clip, offset: 0, gainDb: 0, muted: false, solo: false };
       this.commit([...this.tracks(), track]);
       this.selectedId.set(track.id);
-      this.status.set(`Added “${name}” (${duration(clip).toFixed(1)} s)`);
+      this.doc.status.set(`Added “${name}” (${duration(clip).toFixed(1)} s)`);
     } catch {
-      this.status.set('The browser could not decode that audio.');
+      this.doc.status.set('The browser could not decode that audio.');
     }
   }
 
@@ -321,7 +309,7 @@ export class AudioEditorComponent implements OnInit, OnDestroy , UnsavedWork{
     const offset = this.tracks().length > 1 ? track.offset + a : 0;
     this.replaceTrack(track.id, { clip, offset });
     this.sel.set(null);
-    this.status.set(`Trimmed to ${duration(clip).toFixed(2)} s`);
+    this.doc.status.set(`Trimmed to ${duration(clip).toFixed(2)} s`);
   }
 
   cut() {
@@ -332,7 +320,7 @@ export class AudioEditorComponent implements OnInit, OnDestroy , UnsavedWork{
     if (frames(clip) === 0) this.removeTrack(track.id);
     else this.replaceTrack(track.id, { clip });
     this.sel.set(null);
-    this.status.set(`Cut ${(b - a).toFixed(2)} s`);
+    this.doc.status.set(`Cut ${(b - a).toFixed(2)} s`);
   }
 
   async applyFx() {
@@ -340,20 +328,20 @@ export class AudioEditorComponent implements OnInit, OnDestroy , UnsavedWork{
     const tempo = this.speed() / 100;
     const gainDb = this.loudness();
     if (semitones === 0 && tempo === 1 && gainDb === 0) {
-      this.status.set('Move a slider first: pitch, speed or loudness.');
+      this.doc.status.set('Move a slider first: pitch, speed or loudness.');
       return;
     }
     const ready = this.editTarget(false);
     if (!ready) return;
 
-    this.status.set('Processing…');
+    this.doc.status.set('Processing…');
     await new Promise(r => setTimeout(r)); // let the status paint before the heavy work
     const { track, a, b } = ready;
     const clip = applyEffects(track.clip, a, b, { semitones, tempo, gainDb });
     this.replaceTrack(track.id, { clip });
     if (tempo !== 1) this.sel.set(null); // the selected range no longer matches the audio
     this.resetFx();
-    this.status.set('Applied');
+    this.doc.status.set('Applied');
   }
 
   normalizeTrack() {
@@ -361,11 +349,11 @@ export class AudioEditorComponent implements OnInit, OnDestroy , UnsavedWork{
     if (!ready) return;
     const { track, a, b } = ready;
     if (peakOf(track.clip, a, b) === 0) {
-      this.status.set('That part is silent.');
+      this.doc.status.set('That part is silent.');
       return;
     }
     this.replaceTrack(track.id, { clip: normalize(track.clip, a, b, -1) });
-    this.status.set('Normalized to -1 dB');
+    this.doc.status.set('Normalized to -1 dB');
   }
 
   resetFx() {
@@ -386,19 +374,19 @@ export class AudioEditorComponent implements OnInit, OnDestroy , UnsavedWork{
     const tracks = this.tracks();
     const track = tracks.find(t => t.id === this.selectedId()) ?? (tracks.length === 1 ? tracks[0] : undefined);
     if (!track) {
-      this.status.set('Click a track first.');
+      this.doc.status.set('Click a track first.');
       return null;
     }
     const s = this.sel();
     if (needSelection && !s) {
-      this.status.set('Drag on the waveform to select a region first.');
+      this.doc.status.set('Drag on the waveform to select a region first.');
       return null;
     }
     const length = duration(track.clip);
     const a = s ? Math.max(0, s.a - track.offset) : 0;
     const b = s ? Math.min(length, s.b - track.offset) : length;
     if (b - a < 0.001) {
-      this.status.set('The selection does not overlap this track.');
+      this.doc.status.set('The selection does not overlap this track.');
       return null;
     }
     return { track, a, b };
@@ -494,7 +482,7 @@ export class AudioEditorComponent implements OnInit, OnDestroy , UnsavedWork{
   async play() {
     const tracks = audibleTracks(this.tracks());
     if (tracks.length === 0) {
-      this.status.set('Nothing to play: add a track or unmute one.');
+      this.doc.status.set('Nothing to play: add a track or unmute one.');
       return;
     }
     this.stop();
@@ -608,102 +596,84 @@ export class AudioEditorComponent implements OnInit, OnDestroy , UnsavedWork{
     this.api.list('audio').subscribe(list => this.library.set(list));
   }
 
-  openAsset(asset: Asset) {
-    this.api.download(asset).subscribe({
-      next: async blob => {
-        this.stop();
-        const clip = await decodeClip(this.ctx, await blob.arrayBuffer());
-        const track: Track = {
-          id: ++this.nextId, name: asset.name, clip, offset: 0, gainDb: 0, muted: false, solo: false,
-        };
-        this.history = [];
-        this.future = [];
-        this.tracks.set([track]);
-        this.selectedId.set(track.id);
-        this.sel.set(null);
-        this.playhead.set(0);
-        this.syncHistory();
-        this.current.set(asset);
-        this.markSaved();
-        this.status.set(`Opened “${asset.name}”`);
-      },
-      error: async err => this.status.set(`Open failed: ${await describeError(err)}`),
-    });
-  }
+  // --- file: open, save, export ----------------------------------------------
 
-  // --- export ----------------------------------------------------------------
-
-  /** WAV is written in the browser. The others are encoded by the server from that WAV. */
-  readonly exportFormats: ExportFormat[] = [
-    { id: 'wav', label: 'WAV' },
-    { id: 'ogg', label: 'Ogg Vorbis', server: true },
-    { id: 'opus', label: 'Opus', server: true },
-    { id: 'flac', label: 'FLAC', server: true },
-    { id: 'mp3', label: 'MP3', server: true },
-  ];
-  serverFormats = signal<string[] | null>(null);
-
-  async exportAs(format: string) {
-    const tracks = this.tracks();
-    if (audibleTracks(tracks).length === 0) {
-      this.status.set('Nothing to export yet: add a track (and make sure it is not muted).');
-      return;
-    }
-    const base = safeFileName(this.current()?.name || 'audio');
-    try {
-      this.status.set(`Exporting ${format.toUpperCase()}…`);
-      const wav = encodeWav(mixdown(tracks, tracks[0].clip.sampleRate));
-      const blob = format === 'wav' ? wav : await firstValueFrom(this.api.convert('audio', wav, 'mix.wav', format));
-      downloadBlob(blob, `${base}.${format}`);
-      this.status.set(`Exported ${base}.${format}`);
-    } catch (err) {
-      this.status.set(`Export failed: ${await describeError(err)}`);
-    }
-  }
-
-  async save(saveAs = false): Promise<boolean> {
-    await this.stopRecording();
-    if (audibleTracks(this.tracks()).length === 0) {
-      this.status.set('Nothing to save yet: add a track (and make sure it is not muted).');
-      return false;
-    }
-    const target = await saveTarget(this.current(), saveAs);
-    if (!target) return false;
-    try {
-      const tracks = this.tracks();
-      const blob = encodeWav(mixdown(tracks, tracks[0].clip.sampleRate));
-      const asset = await firstValueFrom(this.api.save({ ...target, kind: 'audio', blob, filename: 'asset.wav' }));
-      this.current.set(asset);
-      this.markSaved(tracks);
+  /**
+   * The project's file life cycle. Its snapshot is the track list: edits always make a new list,
+   * and undo brings the old one back, so comparing lists by identity is enough.
+   */
+  readonly doc = new EditorDocument<Track[]>({
+    kind: 'audio',
+    convertKind: 'audio',
+    // WAV is written in the browser. The others are encoded by the server from that WAV.
+    exportFormats: [
+      { id: 'wav', label: 'WAV' },
+      { id: 'ogg', label: 'Ogg Vorbis', server: true },
+      { id: 'opus', label: 'Opus', server: true },
+      { id: 'flac', label: 'FLAC', server: true },
+      { id: 'mp3', label: 'MP3', server: true },
+    ],
+    untitledName: 'audio',
+    newLabel: 'New project',
+    saveFileName: 'asset.wav',
+    load: (blob, asset) => this.openAsSingleTrack(blob, asset),
+    encode: async () => this.mixToWav(),
+    exportFile: async format => format === 'wav'
+      ? this.mixToWav()
+      : firstValueFrom(this.api.convert('audio', this.mixToWav(), 'mix.wav', format)),
+    clear: () => this.clearProject(),
+    snapshot: () => this.tracks(),
+    isUnchanged: (saved, now) => now.length === 0 || now === saved,
+    isEmpty: () => this.tracks().length === 0,
+    finishPendingWork: () => this.stopRecording(),
+    hasPendingWork: () => this.recording(),
+    whyNotSave: () => this.whyNothingToMix('save'),
+    whyNotExport: () => this.whyNothingToMix('export'),
+    onSaved: asset => {
       this.refreshLibrary();
-      const n = audibleTracks(tracks).length;
-      this.status.set(`Saved “${asset.name}” (${n > 1 ? `mix of ${n} tracks, ` : ''}WAV)`);
-      return true;
-    } catch (err) {
-      this.status.set(`Save failed: ${await describeError(err)}`);
-      return false;
-    }
+      const n = audibleTracks(this.tracks()).length;
+      this.doc.status.set(`Saved “${asset.name}” (${n > 1 ? `mix of ${n} tracks, ` : ''}WAV)`);
+    },
+    onDeleted: () => this.refreshLibrary(),
+  });
+
+  hasUnsavedChanges() {
+    return this.doc.hasUnsavedChanges();
   }
 
-  // --- unsaved changes -------------------------------------------------------
-
-  /** The track list as last saved or opened. Edits always make a new list, and undo brings the old one back. */
-  private savedTracks: Track[] | null = null;
-  private detached = false;
-
-  private markSaved(tracks = this.tracks()) {
-    this.savedTracks = tracks;
-    this.detached = false;
+  save() {
+    return this.doc.save();
   }
 
-  hasUnsavedChanges(): boolean {
-    if (this.recording()) return true;
-    return this.tracks().length > 0 && (this.detached || this.tracks() !== this.savedTracks);
+  private whyNothingToMix(action: 'save' | 'export'): string | null {
+    return audibleTracks(this.tracks()).length === 0
+      ? `Nothing to ${action} yet: add a track (and make sure it is not muted).`
+      : null;
   }
 
-  newDoc() {
+  /** All audible tracks mixed into one 16-bit stereo WAV. */
+  private mixToWav(): Blob {
+    const tracks = this.tracks();
+    return encodeWav(mixdown(tracks, tracks[0].clip.sampleRate));
+  }
+
+  private async openAsSingleTrack(blob: Blob, asset: Asset) {
     this.stop();
-    this.current.set(null);
+    const clip = await decodeClip(this.ctx, await blob.arrayBuffer());
+    const track: Track = {
+      id: ++this.nextId, name: asset.name, clip, offset: 0, gainDb: 0, muted: false, solo: false,
+    };
+    this.history = [];
+    this.future = [];
+    this.tracks.set([track]);
+    this.selectedId.set(track.id);
+    this.sel.set(null);
+    this.playhead.set(0);
+    this.syncHistory();
+  }
+
+  private clearProject() {
+    this.stop();
     this.history = [];
     this.future = [];
     this.tracks.set([]);
@@ -711,15 +681,5 @@ export class AudioEditorComponent implements OnInit, OnDestroy , UnsavedWork{
     this.sel.set(null);
     this.playhead.set(0);
     this.syncHistory();
-    this.status.set('New project');
-  }
-
-  onDeleted(id: string) {
-    if (this.current()?.id === id) {
-      this.current.set(null);
-      this.detached = true; // the only saved copy is gone
-    }
-    this.refreshLibrary();
-    this.status.set('Deleted');
   }
 }

@@ -1,0 +1,8 @@
+<nav class="toolbox" aria-label="Tools">
+  @for (t of tools(); track t.id) {
+    <button class="icon-btn" [class.on]="active() === t.id" [title]="t.label + ' (' + t.key + ')'"
+            [attr.aria-label]="t.label" (click)="pick.emit(t.id)">
+      <app-icon [name]="t.icon ?? t.id" />
+    </button>
+  }
+</nav>

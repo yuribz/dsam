@@ -1,76 +1,52 @@
-import { firstValueFrom } from 'rxjs';
-import { AfterViewInit, Component, OnInit, ElementRef, HostListener, computed, effect, inject, signal, viewChild } from '@angular/core';
-import { Asset, AssetService } from '../core/asset.service';
-import { downloadBlob, safeFileName } from '../core/download';
-import { describeError } from '../core/errors';
-import { UnsavedWork, saveTarget } from '../core/unsaved';
+import { AfterViewInit, Component, ElementRef, HostListener, computed, effect, inject, signal, viewChild } from '@angular/core';
+import { AssetService } from '../core/asset.service';
+import { EditorDocument } from '../core/editor-document';
+import { IMAGE_EXPORTS } from '../core/export-formats';
 import { exportImage } from '../core/image-export';
+import { isTyping } from '../core/keyboard';
+import { MenuState } from '../core/menu-state';
+import { UnsavedWork } from '../core/unsaved';
 import { ColorBarComponent } from '../shared/color-bar.component';
 import { EditorFrameComponent } from '../shared/editor-frame.component';
-import { FileMenuComponent, IMAGE_EXPORTS } from '../shared/file-menu.component';
+import { FileMenuComponent } from '../shared/file-menu.component';
 import { IconComponent } from '../shared/icon.component';
+import { MenuComponent } from '../shared/menu.component';
 import { ZoomDirective } from '../shared/zoom.directive';
 import { BrushType, Point, RasterEngine, ShapeMode, ShapeType, Tool } from './raster-engine';
 
-const isTyping = (t: EventTarget | null) =>
-  t instanceof HTMLInputElement || t instanceof HTMLTextAreaElement || t instanceof HTMLSelectElement;
-
 @Component({
   selector: 'app-raster-editor',
-  imports: [EditorFrameComponent, ColorBarComponent, FileMenuComponent, IconComponent, ZoomDirective],
+  imports: [EditorFrameComponent, ColorBarComponent, FileMenuComponent, MenuComponent, IconComponent, ZoomDirective],
   template: `
-    <app-editor-frame
-      #frame
-      [kind]="'raster'"
-      [current]="current()"
-      [status]="status()"
-      (open)="openAsset($event)"
-      (deleted)="onDeleted($event)">
+    <app-editor-frame #frame [doc]="doc">
 
       <div tools class="topstack">
         <div class="menubar">
           <div class="menus">
-            @if (openMenu() && openMenu() !== 'File') {
-              <div class="menu-backdrop" (click)="closeMenu()"></div>
-            }
-            <app-file-menu [formats]="exportFormats" [serverFormats]="serverFormats()"
-                           newLabel="New drawing" [open]="openMenu() === 'File'" (openChange)="openMenu.set($event ? 'File' : null)"
-                           (newDoc)="newDoc()" (library)="frame.libraryOpen.set(true)"
-                           (save)="save()" (saveAs)="save(true)" (exportAs)="exportAs($event)">
+            <app-file-menu [doc]="doc" [menus]="menus" (library)="frame.libraryOpen.set(true)">
               <label openItem class="menu-item">Open image…
-                <input type="file" accept="image/png,image/jpeg,image/webp" hidden (change)="onFile($event); closeMenu()" />
+                <input type="file" accept="image/png,image/jpeg,image/webp" hidden (change)="onFile($event); menus.close()" />
               </label>
             </app-file-menu>
-            @for (m of menus; track m) {
-              <div class="menu-wrap">
-                <button [class.on]="openMenu() === m" [attr.aria-expanded]="openMenu() === m" (click)="toggleMenu(m)">{{ m }}</button>
-                @if (openMenu() === m) {
-                  <div class="menu-pop" role="menu">
-                    @switch (m) {
-                      @case ('Image') {
-                        <div class="menu-item">Canvas
-                          <input type="number" [value]="width" (change)="width = +$any($event.target).value" min="1" max="4096" /> ×
-                          <input type="number" [value]="height" (change)="height = +$any($event.target).value" min="1" max="4096" />
-                        </div>
-                        <button class="menu-item" (click)="resize(); closeMenu()">Resize canvas</button>
-                        <button class="menu-item" (click)="clear(); closeMenu()">Clear canvas</button>
-                      }
-                      @case ('Selection') {
-                        <button class="menu-item" (click)="selectAll(); closeMenu()">Select all <kbd>Ctrl+A</kbd></button>
-                        <button class="menu-item" [disabled]="!hasSelection()" (click)="deselect(); closeMenu()">Deselect <kbd>Esc</kbd></button>
-                        <button class="menu-item" [disabled]="!hasSelection()" (click)="copy(); closeMenu()">Copy <kbd>Ctrl+C</kbd></button>
-                        <button class="menu-item" [disabled]="!hasSelection()" (click)="cut(); closeMenu()">Cut <kbd>Ctrl+X</kbd></button>
-                        <button class="menu-item" [disabled]="!canPaste()" (click)="paste(); closeMenu()">Paste <kbd>Ctrl+V</kbd></button>
-                        <button class="menu-item" [disabled]="!hasSelection()" (click)="deleteSelection(); closeMenu()">Delete selection <kbd>Del</kbd></button>
-                      }
-                      @case ('Settings') {
-                        <button class="menu-item" (click)="showHelp.set(!showHelp()); closeMenu()">Keyboard shortcuts <kbd>?</kbd></button>
-                      }
-                    }
-                  </div>
-                }
+            <app-menu label="Image" [menus]="menus">
+              <div class="menu-item">Canvas
+                <input type="number" [value]="width" (change)="width = +$any($event.target).value" min="1" max="4096" /> ×
+                <input type="number" [value]="height" (change)="height = +$any($event.target).value" min="1" max="4096" />
               </div>
-            }
+              <button class="menu-item" (click)="resize()">Resize canvas</button>
+              <button class="menu-item" (click)="clear()">Clear canvas</button>
+            </app-menu>
+            <app-menu label="Selection" [menus]="menus">
+              <button class="menu-item" (click)="selectAll()">Select all <kbd>Ctrl+A</kbd></button>
+              <button class="menu-item" [disabled]="!hasSelection()" (click)="deselect()">Deselect <kbd>Esc</kbd></button>
+              <button class="menu-item" [disabled]="!hasSelection()" (click)="copy()">Copy <kbd>Ctrl+C</kbd></button>
+              <button class="menu-item" [disabled]="!hasSelection()" (click)="cut()">Cut <kbd>Ctrl+X</kbd></button>
+              <button class="menu-item" [disabled]="!canPaste()" (click)="paste()">Paste <kbd>Ctrl+V</kbd></button>
+              <button class="menu-item" [disabled]="!hasSelection()" (click)="deleteSelection()">Delete selection <kbd>Del</kbd></button>
+            </app-menu>
+            <app-menu label="Settings" [menus]="menus">
+              <button class="menu-item" (click)="showHelp.set(!showHelp())">Keyboard shortcuts <kbd>?</kbd></button>
+            </app-menu>
           </div>
           <span class="grow"></span>
           <button class="ghost zoom-level" (click)="zoom.reset()" title="Wheel zooms; middle-drag or Space+drag pans. Click for 100%.">{{ zoom.percent() }}%</button>
@@ -189,13 +165,11 @@ const isTyping = (t: EventTarget | null) =>
     </app-editor-frame>
   `,
 })
-export class RasterEditorComponent implements AfterViewInit, OnInit , UnsavedWork{
+export class RasterEditorComponent implements AfterViewInit, UnsavedWork {
   private api = inject(AssetService);
   private mainRef = viewChild.required<ElementRef<HTMLCanvasElement>>('main');
   private overlayRef = viewChild.required<ElementRef<HTMLCanvasElement>>('overlay');
 
-  current = signal<Asset | null>(null);
-  status = signal('');
 
   readonly tools: { id: Tool; label: string; key: string }[] = [
     { id: 'brush', label: 'Brush', key: 'B' },
@@ -223,9 +197,7 @@ export class RasterEditorComponent implements AfterViewInit, OnInit , UnsavedWor
     { id: 'both', label: 'Both' },
   ];
 
-  readonly menus = ['Image', 'Selection', 'Settings'] as const;
-  /** The open menu in the menu bar, if any. */
-  openMenu = signal<string | null>(null);
+  readonly menus = new MenuState();
 
   tool = signal<Tool>('brush');
   readonly toolLabel = computed(() => this.tools.find(t => t.id === this.tool())?.label ?? '');
@@ -269,7 +241,7 @@ export class RasterEditorComponent implements AfterViewInit, OnInit , UnsavedWor
     this.engine.primary = this.primary();
     this.engine.secondary = this.secondary();
     this.engine.size = this.size();
-    this.markSaved();
+    this.doc.markSaved();
     this.engine.onPick = (hex, slot) => {
       (slot === 'primary' ? this.primary : this.secondary).set(hex);
       this.activeColor.set(slot);
@@ -342,14 +314,6 @@ export class RasterEditorComponent implements AfterViewInit, OnInit , UnsavedWor
 
   // --- menu bar ------------------------------------------------------------
 
-  toggleMenu(name: string) {
-    this.openMenu.set(this.openMenu() === name ? null : name);
-  }
-
-  closeMenu() {
-    this.openMenu.set(null);
-  }
-
   hasSelection() { return !!this.engine?.selection; }
   canPaste() { return !!this.engine?.hasClipboard; }
 
@@ -366,12 +330,12 @@ export class RasterEditorComponent implements AfterViewInit, OnInit , UnsavedWor
   paste() {
     this.setTool('select');
     this.engine.pasteInternal();
-    this.status.set('Pasted: drag to move, Enter to drop');
+    this.doc.status.set('Pasted: drag to move, Enter to drop');
   }
 
   resize() {
     this.engine.resize(this.width, this.height);
-    this.status.set('Canvas resized (undo history cleared)');
+    this.doc.status.set('Canvas resized (undo history cleared)');
   }
 
   // --- keyboard + clipboard ------------------------------------------------
@@ -425,7 +389,7 @@ export class RasterEditorComponent implements AfterViewInit, OnInit , UnsavedWor
         if (this.engine.selection) { e.preventDefault(); this.engine.deleteSelection(); }
         break;
       case 'enter': this.engine.commitFloating(); break;
-      case 'escape': this.engine.deselect(); break;
+      case 'escape': this.menus.close(); this.engine.deselect(); break;
       case '?': this.showHelp.set(!this.showHelp()); break;
     }
   }
@@ -447,11 +411,11 @@ export class RasterEditorComponent implements AfterViewInit, OnInit , UnsavedWor
       canvas.getContext('2d')!.drawImage(bitmap, 0, 0);
       this.setTool('select');
       this.engine.pasteCanvas(canvas);
-      this.status.set('Pasted image: drag to move, Enter to drop');
+      this.doc.status.set('Pasted image: drag to move, Enter to drop');
     } else if (this.engine.hasClipboard) {
       this.setTool('select');
       this.engine.pasteInternal();
-      this.status.set('Pasted: drag to move, Enter to drop');
+      this.doc.status.set('Pasted: drag to move, Enter to drop');
     }
   }
 
@@ -478,33 +442,54 @@ export class RasterEditorComponent implements AfterViewInit, OnInit , UnsavedWor
     return s < 10 ? 1 : s < 50 ? 5 : 10;
   }
 
-  // --- load / save ---------------------------------------------------------
+  // --- file: open, save, export ----------------------------------------------
 
+  /** The picture's file life cycle. Its snapshot is the picture's pixels. */
+  readonly doc = new EditorDocument<ImageData>({
+    kind: 'raster',
+    convertKind: 'image',
+    exportFormats: IMAGE_EXPORTS,
+    untitledName: 'drawing',
+    newLabel: 'New drawing',
+    saveFileName: 'asset.png',
+    load: blob => this.drawImage(blob),
+    encode: () => this.engine.toBlob(),
+    exportFile: format => exportImage(this.api, this.engine.exportCanvas(), format),
+    clear: () => {
+      this.engine.reset(800, 600);
+      this.width = 800;
+      this.height = 600;
+    },
+    snapshot: () => this.picture(),
+    isUnchanged: samePixels,
+    isEmpty: () => false, // a blank canvas is still a picture
+  });
+
+  hasUnsavedChanges() {
+    return this.doc.hasUnsavedChanges();
+  }
+
+  save() {
+    return this.doc.save();
+  }
+
+  /** "Open image…": a file from the computer becomes new, unsaved work. */
   onFile(event: Event) {
     const input = event.target as HTMLInputElement;
     const file = input.files?.[0];
     input.value = ''; // allow opening the same file twice
     if (!file) return;
-    void this.drawBlob(file, file.name).then(drawn => {
-      if (!drawn) return;
-      this.current.set(null); // a new document: Save must not overwrite what was open before
-      this.markSaved();
-    });
-  }
-
-  openAsset(asset: Asset) {
-    this.api.download(asset).subscribe({
-      next: async blob => {
-        if (!(await this.drawBlob(blob, asset.name))) return;
-        this.current.set(asset);
-        this.markSaved();
-        this.status.set(`Opened “${asset.name}”`);
+    this.drawImage(file).then(
+      () => {
+        this.doc.startAsNew();
+        this.doc.status.set(`Loaded ${file.name}`);
       },
-      error: async err => this.status.set(`Open failed: ${await describeError(err)}`),
-    });
+      (err: Error) => this.doc.status.set(err.message),
+    );
   }
 
-  private async drawBlob(blob: Blob, label: string): Promise<boolean> {
+  /** Replaces the canvas with an image file. */
+  private async drawImage(blob: Blob): Promise<void> {
     const url = URL.createObjectURL(blob);
     try {
       const img = new Image();
@@ -513,96 +498,23 @@ export class RasterEditorComponent implements AfterViewInit, OnInit , UnsavedWor
       this.engine.loadImage(img);
       this.width = this.engine.width;
       this.height = this.engine.height;
-      this.status.set(`Loaded ${label}`);
-      return true;
     } catch {
-      this.status.set('That file could not be read as an image.');
-      return false;
+      throw new Error('That file could not be read as an image.');
     } finally {
       URL.revokeObjectURL(url);
     }
   }
 
-  // --- unsaved changes -------------------------------------------------------
-
-  /** The picture as last saved, opened or started. */
-  private savedPicture?: ImageData;
-  private detached = false;
-
   private picture(): ImageData {
     const canvas = this.engine.exportCanvas();
     return canvas.getContext('2d')!.getImageData(0, 0, canvas.width, canvas.height);
   }
+}
 
-  private markSaved(picture = this.picture()) {
-    this.savedPicture = picture;
-    this.detached = false;
-  }
-
-  /** Compares pixels, so undoing back to the saved picture counts as unchanged. */
-  hasUnsavedChanges(): boolean {
-    const now = this.picture();
-    const saved = this.savedPicture;
-    if (this.detached || !saved || saved.width !== now.width || saved.height !== now.height) return true;
-    const a = new Uint32Array(saved.data.buffer);
-    const b = new Uint32Array(now.data.buffer);
-    return a.some((pixel, i) => pixel !== b[i]);
-  }
-
-  // --- export ----------------------------------------------------------------
-
-  readonly exportFormats = IMAGE_EXPORTS;
-  serverFormats = signal<string[] | null>(null);
-
-  ngOnInit() {
-    this.api.converters().subscribe({
-      next: c => this.serverFormats.set(c.image?.formats ?? []),
-      error: () => this.serverFormats.set([]),
-    });
-  }
-
-  async exportAs(format: string) {
-    const base = safeFileName(this.current()?.name || 'drawing');
-    try {
-      this.status.set(`Exporting ${format.toUpperCase()}…`);
-      downloadBlob(await exportImage(this.api, this.engine.exportCanvas(), format), `${base}.${format}`);
-      this.status.set(`Exported ${base}.${format}`);
-    } catch (err) {
-      this.status.set(`Export failed: ${await describeError(err)}`);
-    }
-  }
-
-  async save(saveAs = false): Promise<boolean> {
-    const target = await saveTarget(this.current(), saveAs);
-    if (!target) return false;
-    try {
-      const picture = this.picture();
-      const blob = await this.engine.toBlob();
-      const asset = await firstValueFrom(this.api.save({ ...target, kind: 'raster', blob, filename: 'asset.png' }));
-      this.current.set(asset);
-      this.markSaved(picture);
-      this.status.set(`Saved “${asset.name}”`);
-      return true;
-    } catch (err) {
-      this.status.set(`Save failed: ${await describeError(err)}`);
-      return false;
-    }
-  }
-
-  newDoc() {
-    this.current.set(null);
-    this.engine.reset(800, 600);
-    this.width = 800;
-    this.height = 600;
-    this.markSaved();
-    this.status.set('New drawing');
-  }
-
-  onDeleted(id: string) {
-    if (this.current()?.id === id) {
-      this.current.set(null);
-      this.detached = true; // the only saved copy is gone
-    }
-    this.status.set('Deleted');
-  }
+/** Compares pixels, so undoing back to the saved picture counts as unchanged. */
+function samePixels(a: ImageData, b: ImageData): boolean {
+  if (a.width !== b.width || a.height !== b.height) return false;
+  const pixelsA = new Uint32Array(a.data.buffer);
+  const pixelsB = new Uint32Array(b.data.buffer);
+  return pixelsA.every((pixel, i) => pixel === pixelsB[i]);
 }

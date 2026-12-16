@@ -2,11 +2,11 @@
   <!-- The library is a slide-out drawer, so it doesn't take up space beside the editor. -->
   <div class="drawer" [class.open]="libraryOpen()" [attr.aria-hidden]="!libraryOpen()" [attr.inert]="libraryOpen() ? null : ''">
     <app-library
-      [kind]="kind()"
-      [selectedId]="current()?.id ?? null"
-      [reloadToken]="current()"
+      [kind]="doc().kind"
+      [selectedId]="doc().current()?.id ?? null"
+      [reloadToken]="doc().current()"
       (open)="openFromLibrary($event)"
-      (deleted)="deleted.emit($event)" 
+      (deleted)="doc().onDeleted($event)"
       (closed)="libraryOpen.set(false)"
       />
   </div>
@@ -20,6 +20,6 @@
       <ng-content />
     </div>
 
-    <footer class="statusbar" role="status">{{ status() }}</footer>
+    <footer class="statusbar" role="status">{{ doc().status() }}</footer>
   </section>
 </div>

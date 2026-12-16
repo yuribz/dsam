@@ -1,17 +1,16 @@
-import { firstValueFrom } from 'rxjs';
 import {
-  AfterViewInit, Component, ElementRef, HostListener, NgZone, OnDestroy, OnInit, inject, signal, viewChild,
+  AfterViewInit, Component, ElementRef, HostListener, NgZone, OnDestroy, inject, signal, viewChild,
 } from '@angular/core';
-import { Asset, AssetService } from '../core/asset.service';
-import { downloadBlob, safeFileName } from '../core/download';
-import { describeError } from '../core/errors';
-import { UnsavedWork, saveTarget } from '../core/unsaved';
+import { firstValueFrom } from 'rxjs';
+import { AssetService } from '../core/asset.service';
+import { EditorDocument } from '../core/editor-document';
+import { ExportFormat } from '../core/export-formats';
+import { isTyping } from '../core/keyboard';
+import { MenuState } from '../core/menu-state';
+import { UnsavedWork } from '../core/unsaved';
 import { EditorFrameComponent } from '../shared/editor-frame.component';
-import { ExportFormat, FileMenuComponent } from '../shared/file-menu.component';
+import { FileMenuComponent } from '../shared/file-menu.component';
 import { Mode, ModelScene, Primitive, SelectionInfo, TransformGroup } from './model-scene';
-
-const isTyping = (t: EventTarget | null) =>
-  t instanceof HTMLInputElement || t instanceof HTMLTextAreaElement || t instanceof HTMLSelectElement;
 
 /** Formats the editor can write. glb/gltf are made in the browser; the rest by the server. */
 const EXPORTS: ExportFormat[] = [
@@ -28,20 +27,12 @@ const EXPORTS: ExportFormat[] = [
   selector: 'app-model-editor',
   imports: [EditorFrameComponent, FileMenuComponent],
   template: `
-    <app-editor-frame
-      #frame
-      [kind]="'model'"
-      [current]="current()"
-      [status]="status()"
-      (open)="openAsset($event)"
-      (deleted)="onDeleted($event)">
+    <app-editor-frame #frame [doc]="doc">
 
       <div tools class="topstack">
         <div class="menubar">
           <div class="menus">
-            <app-file-menu [formats]="exportFormats" [serverFormats]="serverFormats()" newLabel="New scene"
-                           (newDoc)="newDoc()" (library)="frame.libraryOpen.set(true)"
-                           (save)="save()" (saveAs)="save(true)" (exportAs)="exportAs($event)" />
+            <app-file-menu [doc]="doc" [menus]="menus" (library)="frame.libraryOpen.set(true)" />
           </div>
         </div>
         <div class="row">
@@ -111,14 +102,14 @@ const EXPORTS: ExportFormat[] = [
     </app-editor-frame>
   `,
 })
-export class ModelEditorComponent implements OnInit, AfterViewInit, OnDestroy , UnsavedWork{
+export class ModelEditorComponent implements AfterViewInit, OnDestroy, UnsavedWork {
   private api = inject(AssetService);
   private hostRef = viewChild.required<ElementRef<HTMLDivElement>>('host');
 
   /** Public so the template can call copy / paste / duplicate / delete directly. */
   readonly scene = new ModelScene(inject(NgZone));
 
-  readonly exportFormats = EXPORTS;
+  readonly menus = new MenuState();
   readonly axes = [0, 1, 2] as const;
   readonly groups: { id: TransformGroup; label: string; step: number }[] = [
     { id: 'position', label: 'Position', step: 0.1 },
@@ -126,8 +117,6 @@ export class ModelEditorComponent implements OnInit, AfterViewInit, OnDestroy , 
     { id: 'scale', label: 'Scale', step: 0.1 },
   ];
 
-  current = signal<Asset | null>(null);
-  status = signal('');
 
   mode = signal<Mode>('translate');
   color = signal('#3b6cf6');
@@ -138,22 +127,13 @@ export class ModelEditorComponent implements OnInit, AfterViewInit, OnDestroy , 
   sun = signal(true);
   shadows = signal(false);
 
-  serverFormats = signal<string[] | null>(null);
-
-  ngOnInit() {
-    this.api.modelConverter().subscribe({
-      next: c => this.serverFormats.set(c.formats),
-      error: () => this.serverFormats.set([]),
-    });
-  }
-
   ngAfterViewInit() {
     this.scene.onSelectionChange = info => {
       this.info.set(info);
       if (info?.color) this.color.set(info.color); // the colour box follows the selection
     };
     this.scene.init(this.hostRef().nativeElement);
-    this.markSaved();
+    this.doc.markSaved();
   }
 
   ngOnDestroy() {
@@ -215,102 +195,48 @@ export class ModelEditorComponent implements OnInit, AfterViewInit, OnDestroy , 
     else if (k === 'delete' || k === 'backspace') this.scene.deleteSelected();
   }
 
-  // --- export ----------------------------------------------------------------
+  // --- file: open, save, export ----------------------------------------------
 
-  async exportAs(format: string) {
-    if (this.scene.isEmpty) {
-      this.status.set('Add something to the scene first.');
-      return;
-    }
-    const base = safeFileName(this.current()?.name || 'model');
-
-    try {
-      if (format === 'glb') {
-        downloadBlob(new Blob([await this.scene.exportGlb()], { type: 'model/gltf-binary' }), `${base}.glb`);
-        this.status.set(`Exported ${base}.glb`);
-      } else if (format === 'gltf') {
-        downloadBlob(new Blob([await this.scene.exportGltf()], { type: 'model/gltf+json' }), `${base}.gltf`);
-        this.status.set(`Exported ${base}.gltf`);
-      } else {
-        // Everything else is converted by the server from the same GLB.
-        this.status.set(`Converting to ${format.toUpperCase()}…`);
-        const glb = new Blob([await this.scene.exportGlb()], { type: 'model/gltf-binary' });
-        this.api.convertModel(glb, format).subscribe({
-          next: blob => {
-            downloadBlob(blob, `${base}.${format}`);
-            this.status.set(`Exported ${base}.${format}`);
-          },
-          error: async err => this.status.set(`Export failed: ${await describeError(err)}`),
-        });
+  /** The scene's file life cycle. Its snapshot is the scene as glTF text; preview lights are not part of it. */
+  readonly doc = new EditorDocument<string>({
+    kind: 'model',
+    convertKind: 'model',
+    exportFormats: EXPORTS,
+    untitledName: 'model',
+    newLabel: 'New scene',
+    saveFileName: 'asset.glb',
+    load: async blob => {
+      try {
+        await this.scene.loadGlb(await blob.arrayBuffer());
+      } catch {
+        throw new Error('That file could not be read as a 3D model.');
       }
-    } catch (err) {
-      this.status.set(`Export failed: ${(err as Error).message}`);
-    }
+    },
+    encode: () => this.glbBlob(),
+    exportFile: format => this.exportFile(format),
+    clear: () => this.scene.clearContent(),
+    snapshot: () => this.scene.exportGltf(),
+    isUnchanged: (saved, now) => saved === now,
+    isEmpty: () => this.scene.isEmpty,
+    whyNotExport: () => (this.scene.isEmpty ? 'Add something to the scene first.' : null),
+  });
+
+  hasUnsavedChanges() {
+    return this.doc.hasUnsavedChanges();
   }
 
-  // --- load / save -----------------------------------------------------------
-
-  openAsset(asset: Asset) {
-    this.api.download(asset).subscribe({
-      next: async blob => {
-        try {
-          await this.scene.loadGlb(await blob.arrayBuffer());
-          this.current.set(asset);
-          this.markSaved();
-          this.status.set(`Opened “${asset.name}”`);
-        } catch {
-          this.status.set('That file could not be read as a 3D model.');
-        }
-      },
-      error: async err => this.status.set(`Open failed: ${await describeError(err)}`),
-    });
+  save() {
+    return this.doc.save();
   }
 
-  async save(saveAs = false): Promise<boolean> {
-    const target = await saveTarget(this.current(), saveAs);
-    if (!target) return false;
-    try {
-      const snapshot = this.scene.exportGltf();
-      const blob = new Blob([await this.scene.exportGlb()], { type: 'model/gltf-binary' });
-      const asset = await firstValueFrom(this.api.save({ ...target, kind: 'model', blob, filename: 'asset.glb' }));
-      this.current.set(asset);
-      this.markSaved(snapshot);
-      this.status.set(`Saved “${asset.name}”`);
-      return true;
-    } catch (err) {
-      this.status.set(`Save failed: ${await describeError(err)}`);
-      return false;
-    }
+  private async glbBlob(): Promise<Blob> {
+    return new Blob([await this.scene.exportGlb()], { type: 'model/gltf-binary' });
   }
 
-  // --- unsaved changes -------------------------------------------------------
-
-  /** The scene (as glTF text) as last saved, opened or started. Preview lights are not part of it. */
-  private savedScene: Promise<string> = Promise.resolve('');
-  private detached = false;
-
-  private markSaved(snapshot = this.scene.exportGltf()) {
-    this.savedScene = snapshot;
-    this.detached = false;
-  }
-
-  async hasUnsavedChanges(): Promise<boolean> {
-    if (this.detached) return !this.scene.isEmpty;
-    return (await this.scene.exportGltf()) !== (await this.savedScene);
-  }
-
-  newDoc() {
-    this.scene.clearContent();
-    this.current.set(null);
-    this.markSaved();
-    this.status.set('New scene');
-  }
-
-  onDeleted(id: string) {
-    if (this.current()?.id === id) {
-      this.current.set(null);
-      this.detached = true; // the only saved copy is gone
-    }
-    this.status.set('Deleted');
+  /** GLB and glTF are made in the browser; everything else is converted by the server from the GLB. */
+  private async exportFile(format: string): Promise<Blob> {
+    if (format === 'glb') return this.glbBlob();
+    if (format === 'gltf') return new Blob([await this.scene.exportGltf()], { type: 'model/gltf+json' });
+    return firstValueFrom(this.api.convert('model', await this.glbBlob(), 'model.glb', format));
   }
 }

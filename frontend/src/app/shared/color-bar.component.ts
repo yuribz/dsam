@@ -13,6 +13,7 @@ const COLUMNS = 10;
  * Click a palette colour to put it in the selected slot; right-click puts it in the second one.
  *
  *   <app-color-bar [(primary)]="primary" [(secondary)]="secondary" />
+ *   <app-color-bar [single]="true" [(primary)]="color" />
  */
 @Component({
   selector: 'app-color-bar',
@@ -26,6 +27,8 @@ export class ColorBarComponent {
   active = model<Slot>('primary');
   primaryLabel = input('Color 1');
   secondaryLabel = input('Color 2');
+  /** Only one colour (the 3D editor): hides the second slot and the swap button. */
+  single = input(false);
 
   protected readonly palette = [
     '#000000', '#7f7f7f', '#880015', '#ed1c24', '#ff7f27', '#fff200', '#22b14c', '#00a2e8', '#3f48cc', '#a349a4',
@@ -48,6 +51,11 @@ export class ColorBarComponent {
   );
   private drag: 'sv' | 'hue' | null = null;
 
+  /** The slot a palette click changes; always the first one in single-colour mode. */
+  private activeSlot(): Slot {
+    return this.single() ? 'primary' : this.active();
+  }
+
   swap() {
     const p = this.primary();
     this.primary.set(this.secondary());
@@ -55,16 +63,16 @@ export class ColorBarComponent {
   }
 
   pick(hex: string) {
-    (this.active() === 'primary' ? this.primary : this.secondary).set(hex);
+    (this.activeSlot() === 'primary' ? this.primary : this.secondary).set(hex);
   }
 
   pickSecondary(e: Event, hex: string | null) {
     e.preventDefault();
-    if (hex) this.secondary.set(hex);
+    if (hex && !this.single()) this.secondary.set(hex);
   }
 
   openEditor() {
-    this.show(this.active() === 'primary' ? this.primary() : this.secondary());
+    this.show(this.activeSlot() === 'primary' ? this.primary() : this.secondary());
     this.editor().nativeElement.showModal();
   }
 

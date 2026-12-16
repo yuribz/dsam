@@ -114,4 +114,44 @@
       <path d="M3 7.5A1.5 1.5 0 0 1 4.5 6h4l2 2.5h9A1.5 1.5 0 0 1 21 10v8.5a1.5 1.5 0 0 1-1.5 1.5h-15A1.5 1.5 0 0 1 3 18.5z" />
     </svg>
   }
+  @case ('play') {
+    <svg viewBox="0 0 24 24" class="ico" aria-hidden="true">
+      <path d="M7 4.5v15l12-7.5z" />
+    </svg>
+  }
+  @case ('pause') {
+    <svg viewBox="0 0 24 24" class="ico" aria-hidden="true">
+      <path d="M8 5v14" />
+      <path d="M16 5v14" />
+    </svg>
+  }
+  @case ('stop') {
+    <svg viewBox="0 0 24 24" class="ico" aria-hidden="true">
+      <rect x="6" y="6" width="12" height="12" rx="1.5" />
+    </svg>
+  }
+  @case ('record') {
+    <svg viewBox="0 0 24 24" class="ico" aria-hidden="true">
+      <circle cx="12" cy="12" r="6" fill="currentColor" />
+    </svg>
+  }
+  @case ('move') {
+    <svg viewBox="0 0 24 24" class="ico" aria-hidden="true">
+      <path d="M12 3v18M3 12h18" />
+      <path d="M9 6l3-3 3 3M9 18l3 3 3-3M6 9l-3 3 3 3M18 9l3 3-3 3" />
+    </svg>
+  }
+  @case ('rotate') {
+    <svg viewBox="0 0 24 24" class="ico" aria-hidden="true">
+      <path d="M20 12a8 8 0 1 1-2.3-5.6" />
+      <path d="M20 4v5h-5" />
+    </svg>
+  }
+  @case ('scale') {
+    <svg viewBox="0 0 24 24" class="ico" aria-hidden="true">
+      <rect x="3" y="11" width="10" height="10" rx="1" />
+      <path d="M13 3h8v8" />
+      <path d="M21 3l-9 9" />
+    </svg>
+  }
 }

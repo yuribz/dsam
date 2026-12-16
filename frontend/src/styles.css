@@ -181,8 +181,8 @@ select { font: inherit; padding: 5px 6px; border: 1px solid var(--line); border-
 .topstack { flex: 1 0 100%; display: flex; flex-direction: column; gap: 6px; }
 .menubar { display: flex; align-items: center; gap: 4px; }
 .menubar > .grow { flex: 1; }
-.menubar > button, .menus > .menu-wrap > button { border: none; background: transparent; padding: 4px 10px; }
-.menubar > button:hover:not(:disabled), .menus > .menu-wrap > button:hover { border-color: transparent; color: var(--accent-text); }
+.menubar > button, .menus .menu-wrap > button { border: none; background: transparent; padding: 4px 10px; }
+.menubar > button:hover:not(:disabled), .menus .menu-wrap > button:hover { border-color: transparent; color: var(--accent-text); }
 .menus { display: flex; align-items: center; gap: 2px; }
 .menu-wrap { position: relative; }
 .menu-wrap > button.on { background: var(--panel); box-shadow: 0 1px 2px rgba(0, 0, 0, 0.12); }

@@ -1,13 +1,15 @@
-import { Component, input, output, signal } from '@angular/core';
-import { Asset, AssetKind } from '../core/asset.service';
+import { Component, input, signal } from '@angular/core';
+import { Asset } from '../core/asset.service';
+import { EditorDocument } from '../core/editor-document';
 import { LibraryComponent } from './library.component';
 
 /**
  * Shared chrome for every editor: a slide-out library, the editor's own menus, tools and canvas
- * projected in, and a status line underneath.
+ * projected in, and a status line underneath. Opening and deleting library assets go straight
+ * to the editor's document.
  *
- *   <app-editor-frame ...>
- *     <div tools> ...menus and buttons... </div>
+ *   <app-editor-frame #frame [doc]="doc">
+ *     <div tools> ...menu bar and ribbon... </div>
  *     ...canvas...
  *   </app-editor-frame>
  */
@@ -18,17 +20,12 @@ import { LibraryComponent } from './library.component';
   styleUrl: './editor-frame.component.css',
 })
 export class EditorFrameComponent {
-  kind = input.required<AssetKind>();
-  current = input<Asset | null>(null);
-  status = input('');
-
-  open = output<Asset>();
-  deleted = output<string>();
+  doc = input.required<EditorDocument<any>>();
   libraryOpen = signal(false);
 
   /** Opening an asset from the library closes the drawer so the editor is clear again. */
   openFromLibrary(asset: Asset) {
     this.libraryOpen.set(false);
-    this.open.emit(asset);
+    void this.doc().open(asset);
   }
 }

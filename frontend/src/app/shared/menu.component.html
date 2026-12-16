@@ -1,0 +1,7 @@
+<button [class.on]="isOpen()" [attr.aria-expanded]="isOpen()" (click)="menus().toggle(label())">{{ label() }}</button>
+@if (isOpen()) {
+  <div class="menu-backdrop" (click)="menus().close()"></div>
+  <div class="menu-pop" role="menu" (click)="closeAfterItemClick($event)">
+    <ng-content />
+  </div>
+}
