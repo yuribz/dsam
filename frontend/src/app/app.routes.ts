@@ -11,6 +11,11 @@ export const routes: Routes = [
     canDeactivate: [warnUnsaved],
   },
   {
+    path: 'pixel',
+    loadComponent: () => import('./pixel/pixel-editor.component').then(m => m.PixelEditorComponent),
+    canDeactivate: [warnUnsaved],
+  },
+  {
     path: 'vector',
     loadComponent: () => import('./vector/vector-editor.component').then(m => m.VectorEditorComponent),
     canDeactivate: [warnUnsaved],

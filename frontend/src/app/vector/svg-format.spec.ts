@@ -1,4 +1,5 @@
-import { shapesToSvg, svgToShapes } from './svg-format';
+import { addLayer, singleLayer, toggleLayer } from '../core/layers';
+import { layersToSvg, shapesToSvg, svgToLayers, svgToShapes } from './svg-format';
 import { Shape } from './shape';
 
 const style = { stroke: '#112233', width: 6 };
@@ -79,6 +80,38 @@ describe('svg-format', () => {
       expect(svg).toContain('viewBox="0 0 800 600"');
       expect(svg).toContain('width="800"');
       expect(svg).toContain('height="600"');
+    });
+  });
+
+  describe('layers', () => {
+    const line: Shape = { kind: 'line', pts: [{ x: 5, y: 6 }, { x: 70, y: 80 }], fill: null, ...style };
+    const rect: Shape = { kind: 'rect', pts: [{ x: 10, y: 20 }, { x: 110, y: 80 }], fill: '#ffd166', ...style };
+
+    it('reads layers back with their names, order, visibility and shapes', () => {
+      const two = addLayer(singleLayer([line]), [rect]);
+      const stack = toggleLayer(two, two.activeId);
+
+      const back = svgToLayers(layersToSvg(stack, 800, 600));
+
+      expect(back.layers.map(({ name, visible, content }) => ({ name, visible, content }))).toEqual([
+        { name: 'Layer 1', visible: true, content: [line] },
+        { name: 'Layer 2', visible: false, content: [rect] },
+      ]);
+    });
+
+    it('writes a single visible layer as a flat SVG, as before layers existed', () => {
+      expect(layersToSvg(singleLayer([line]), 800, 600)).toBe(shapesToSvg([line], 800, 600));
+    });
+
+    it('reads an SVG without layers as one layer', () => {
+      expect(svgToLayers(shapesToSvg([line, rect], 800, 600)).layers.map(l => l.content)).toEqual([[line, rect]]);
+    });
+
+    it('merges layers beyond the third into the third', () => {
+      const group = '<g data-layer="x"><line x1="1" y1="1" x2="2" y2="2" /></g>';
+      const back = svgToLayers(`<svg xmlns="http://www.w3.org/2000/svg">${group.repeat(5)}</svg>`);
+
+      expect(back.layers.map(l => l.content.length)).toEqual([1, 1, 3]);
     });
   });
 

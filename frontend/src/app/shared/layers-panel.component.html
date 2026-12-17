@@ -1,0 +1,18 @@
+<div class="head">
+  <span>Layers</span>
+  <span class="count">{{ rows().length }}/{{ max }}</span>
+  <button type="button" [disabled]="rows().length >= max" (click)="add.emit()"
+          [title]="rows().length >= max ? 'A drawing can have up to ' + max + ' layers' : 'Add a layer'" aria-label="Add layer">+</button>
+</div>
+<ul>
+  @for (layer of rows(); track layer.id; let first = $first, last = $last) {
+    <li [class.active]="layer.id === stack().activeId" [class.hidden-layer]="!layer.visible">
+      <input type="checkbox" [checked]="layer.visible" (click)="$event.preventDefault(); toggle.emit(layer.id)"
+             [title]="layer.visible ? 'Hide layer' : 'Show layer'" [attr.aria-label]="'Show ' + layer.name" />
+      <button type="button" class="name" [attr.aria-pressed]="layer.id === stack().activeId" (click)="pick.emit(layer.id)">{{ layer.name }}</button>
+      <button type="button" class="act" [disabled]="first" (click)="move.emit({ id: layer.id, by: 1 })" title="Move up" [attr.aria-label]="'Move ' + layer.name + ' up'">↑</button>
+      <button type="button" class="act" [disabled]="last" (click)="move.emit({ id: layer.id, by: -1 })" title="Move down" [attr.aria-label]="'Move ' + layer.name + ' down'">↓</button>
+      <button type="button" class="act" [disabled]="rows().length === 1" (click)="remove.emit(layer.id)" title="Delete layer" [attr.aria-label]="'Delete ' + layer.name">✕</button>
+    </li>
+  }
+</ul>

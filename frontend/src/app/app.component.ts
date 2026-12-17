@@ -31,6 +31,7 @@ export class AppComponent {
 
   readonly modes = [
     { path: 'raster', label: 'Raster', icon: 'image' },
+    { path: 'pixel', label: 'Pixel', icon: 'pixel' },
     { path: 'vector', label: 'Vector', icon: 'node' },
     { path: 'audio', label: 'Audio', icon: 'wave' },
     { path: 'model', label: '3D', icon: 'cube' },

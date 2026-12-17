@@ -42,6 +42,11 @@ export class UndoHistory<T> {
     return list[list.length - 1];
   }
 
+  /** Every state kept for undo or redo, for measuring how much memory they take. */
+  entries(): T[] {
+    return [...this.past(), ...this.future()];
+  }
+
   clear() {
     this.past.set([]);
     this.future.set([]);

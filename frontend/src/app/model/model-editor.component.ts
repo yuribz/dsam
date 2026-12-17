@@ -167,6 +167,7 @@ export class ModelEditorComponent implements AfterViewInit, OnDestroy, UnsavedWo
     snapshot: () => this.scene.exportGltf(),
     isUnchanged: (saved, now) => saved === now,
     isEmpty: () => this.scene.isEmpty,
+    memoryUsage: () => ({ content: this.scene.memoryBytes, history: 0 }),
     whyNotExport: () => (this.scene.isEmpty ? 'Add something to the scene first.' : null),
   });
 

@@ -2,7 +2,7 @@ import { HttpClient } from '@angular/common/http';
 import { Injectable, inject } from '@angular/core';
 import { Observable, catchError, shareReplay, throwError } from 'rxjs';
 
-export type AssetKind = 'raster' | 'vector' | 'audio' | 'model';
+export type AssetKind = 'raster' | 'pixel' | 'vector' | 'audio' | 'model';
 
 /** Mirrors Dsam.Api.Models.Asset (JSON uses camelCase). */
 export interface Asset {

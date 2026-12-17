@@ -5,10 +5,17 @@ import { EditorDocument } from '../core/editor-document';
 import { IMAGE_EXPORTS } from '../core/export-formats';
 import { exportImage, rasterizeSvg } from '../core/image-export';
 import { UndoHistory } from '../core/history';
+import { CanvasColor } from '../core/canvas-color';
+import {
+  LayerStack, activeLayer, addLayer, moveLayer, removeLayer, singleLayer, toggleLayer, withContent,
+} from '../core/layers';
+import { measure } from '../core/memory';
 import { isTyping, toolForKey } from '../core/keyboard';
 import { MenuState } from '../core/menu-state';
 import { UnsavedWork } from '../core/unsaved';
+import { CanvasColorComponent } from '../shared/canvas-color.component';
 import { ColorBarComponent } from '../shared/color-bar.component';
+import { LayersPanelComponent } from '../shared/layers-panel.component';
 import { EditorFrameComponent } from '../shared/editor-frame.component';
 import { FileMenuComponent } from '../shared/file-menu.component';
 import { IconComponent } from '../shared/icon.component';
@@ -23,7 +30,7 @@ import {
   CANVAS_HEIGHT, CANVAS_WIDTH, DrawTool, Shape, boundingBox, combineShapes, flattenOpen, outlineOf, rectBetween,
   regionOf, translateShape,
 } from './shape';
-import { curvePathD, outlinePathD, penPathD, ringsPathD, shapesToSvg, svgToShapes } from './svg-format';
+import { curvePathD, layersToSvg, outlinePathD, penPathD, ringsPathD, svgToLayers } from './svg-format';
 import { ARROW_DIRECTIONS, SELECTING, Tool, VECTOR_SHORTCUTS, booleanOps, tools } from './vector-tools';
 
 /** A pointer drag in progress with the select, node or curve tool. */
@@ -38,7 +45,7 @@ type Drag =
   selector: 'app-vector-editor',
   imports: [
     FormsModule, EditorFrameComponent, FileMenuComponent, MenuComponent, ColorBarComponent, IconComponent,
-    ZoomDirective, ToolboxComponent, ShortcutHelpComponent,
+    ZoomDirective, ToolboxComponent, ShortcutHelpComponent, CanvasColorComponent, LayersPanelComponent,
   ],
   templateUrl: './vector-editor.component.html',
   styleUrl: './vector-editor.component.css',
@@ -65,7 +72,20 @@ export class VectorEditorComponent implements OnInit, UnsavedWork {
   readonly toolLabel = computed(() => this.tools.find(t => t.id === this.tool())?.label ?? '');
   showHelp = signal(false);
 
-  shapes = signal<Shape[]>([]);
+  readonly canvasColor = new CanvasColor('vector');
+  stack = signal(singleLayer<Shape[]>([]));
+  /** The shapes of the layer being edited. Selection, tools and hit-testing only see these. */
+  readonly shapes = computed(() => activeLayer(this.stack()).content);
+  readonly layerVisible = computed(() => activeLayer(this.stack()).visible);
+  /** The visible layers drawn under and over the active one. */
+  readonly otherLayers = computed(() => {
+    const { layers, activeId } = this.stack();
+    const active = layers.findIndex(l => l.id === activeId);
+    return {
+      below: layers.slice(0, active).filter(l => l.visible),
+      above: layers.slice(active + 1).filter(l => l.visible),
+    };
+  });
   /** Indices into `shapes`, lowest first. */
   selected = signal<number[]>([]);
   /** Keys of the selected nodes, as made by `nodeKey`. */
@@ -113,7 +133,7 @@ export class VectorEditorComponent implements OnInit, UnsavedWork {
   }
 
   down(e: PointerEvent) {
-    if (e.button !== 0 || this.drag || this.draft()) return;
+    if (e.button !== 0 || this.drag || this.draft() || !this.canDraw()) return;
     const tool = this.tool();
     const point = this.canvasPoint(e);
     if (tool === 'builder') {
@@ -185,13 +205,13 @@ export class VectorEditorComponent implements OnInit, UnsavedWork {
 
     if (drag.type === 'shapes') {
       const picked = this.selected();
-      this.shapes.set(drag.before.map((shape, i) => (picked.includes(i) ? translateShape(shape, dx, dy) : shape)));
+      this.setShapes(drag.before.map((shape, i) => (picked.includes(i) ? translateShape(shape, dx, dy) : shape)));
     } else if (drag.type === 'nodes') {
-      this.shapes.set(mapNodes(drag.before, this.selectedNodes(), node => moveNode(node, dx, dy)));
+      this.setShapes(mapNodes(drag.before, this.selectedNodes(), node => moveNode(node, dx, dy)));
     } else {
       // A smooth node keeps its handles in line, unless Alt frees this one handle.
       const keepSmooth = drag.mirror && !e.altKey;
-      this.shapes.set(mapNodes(drag.before, [drag.key], node => dragHandle(node, drag.side, dx, dy, keepSmooth)));
+      this.setShapes(mapNodes(drag.before, [drag.key], node => dragHandle(node, drag.side, dx, dy, keepSmooth)));
     }
   }
 
@@ -204,7 +224,7 @@ export class VectorEditorComponent implements OnInit, UnsavedWork {
       this.marquee.set(null);
       if (box) this.selectWithin(box, drag.add);
     } else if (drag.type !== 'curve' && drag.moved) {
-      this.history.record(drag.before);
+      this.history.record(withContent(this.stack(), drag.before));
     }
   }
 
@@ -306,6 +326,7 @@ export class VectorEditorComponent implements OnInit, UnsavedWork {
       this.selectedNodes.set(this.nodeViews().map(n => n.key));
       return;
     }
+    if (!this.canDraw()) return;
     if (!SELECTING.includes(this.tool())) this.setTool('select');
     const all = this.tool() !== 'builder';
     this.selected.set(this.shapes().flatMap((shape, i) => (all || regionOf(shape) ? [i] : [])));
@@ -424,7 +445,12 @@ export class VectorEditorComponent implements OnInit, UnsavedWork {
 
   // --- history ------------------------------------------------------------------
 
-  readonly history = new UndoHistory<Shape[]>(50);
+  readonly history = new UndoHistory<LayerStack<Shape[]>>(50);
+
+  /** Replaces the active layer's shapes without an undo step, e.g. while a drag is under way. */
+  private setShapes(next: Shape[]) {
+    this.stack.set(withContent(this.stack(), next));
+  }
 
   /** An undoable change that adds, removes or reorders shapes or nodes. */
   private commit(next: Shape[]) {
@@ -434,8 +460,8 @@ export class VectorEditorComponent implements OnInit, UnsavedWork {
 
   /** An undoable change that leaves every shape and node where it was in its list. */
   private edit(next: Shape[]) {
-    this.history.record(this.shapes());
-    this.shapes.set(next);
+    this.history.record(this.stack());
+    this.setShapes(next);
   }
 
   undo() {
@@ -446,31 +472,80 @@ export class VectorEditorComponent implements OnInit, UnsavedWork {
       if (nodes.length > 1) this.curve.set(nodes.slice(0, -1)); else this.cancelCurve();
       return;
     }
-    const previous = this.history.undo(this.shapes());
+    const previous = this.history.undo(this.stack());
     if (!previous) return;
     this.deselect();
-    this.shapes.set(previous);
+    this.stack.set(previous);
   }
 
   redo() {
     if (this.drag || this.curve()) return;
-    const next = this.history.redo(this.shapes());
+    const next = this.history.redo(this.stack());
     if (!next) return;
     this.deselect();
-    this.shapes.set(next);
+    this.stack.set(next);
   }
 
+  /** Erases the active layer. */
   clear() {
-    this.commit([]);
+    if (this.canDraw()) this.commit([]);
+  }
+
+  // --- layers -------------------------------------------------------------------
+
+  selectLayer(id: number) {
+    if (id === this.stack().activeId) return;
+    this.finishWork();
+    this.stack.update(stack => ({ ...stack, activeId: id }));
+  }
+
+  addLayer() {
+    this.restack(stack => addLayer(stack, []));
+  }
+
+  removeLayer(id: number) {
+    this.restack(stack => removeLayer(stack, id));
+  }
+
+  toggleLayer(id: number) {
+    this.restack(stack => toggleLayer(stack, id));
+  }
+
+  moveLayer(id: number, by: 1 | -1) {
+    this.restack(stack => moveLayer(stack, id, by));
+  }
+
+  /** Applies a change to the layers as one undoable step. */
+  private restack(change: (stack: LayerStack<Shape[]>) => LayerStack<Shape[]>) {
+    this.finishWork();
+    const next = change(this.stack());
+    if (next === this.stack()) return;
+    this.history.record(this.stack());
+    this.stack.set(next);
+  }
+
+  /** Puts down whatever is half-done on the active layer, before another layer takes over. */
+  private finishWork() {
+    this.up();
+    this.finishCurve();
+    this.deselect();
+  }
+
+  /** False (with a message) while the active layer is hidden. */
+  private canDraw(): boolean {
+    if (this.layerVisible()) return true;
+    this.doc.status.set('This layer is hidden. Show it, or pick another layer, to draw.');
+    return false;
   }
 
   /** Swaps in a whole drawing, forgetting selection and history. */
-  private reset(shapes: Shape[]) {
+  private reset(stack: LayerStack<Shape[]>) {
     this.cancelCurve();
     this.drag = null;
+    this.draft.set(null);
     this.marquee.set(null);
     this.deselect();
-    this.shapes.set(shapes);
+    this.stack.set(stack);
     this.history.clear();
   }
 
@@ -537,9 +612,15 @@ export class VectorEditorComponent implements OnInit, UnsavedWork {
   /** Pixel scale of raster exports (PNG, JPEG, ...). SVG is resolution-independent. */
   scale = signal(1);
 
-  /** The drawing as SVG text. */
+  /** The drawing as SVG text, hidden layers included: this is what gets saved. */
   private svgText(): string {
-    return shapesToSvg(this.shapes(), CANVAS_WIDTH, CANVAS_HEIGHT);
+    return layersToSvg(this.stack(), CANVAS_WIDTH, CANVAS_HEIGHT);
+  }
+
+  /** The drawing as it looks, without hidden layers: this is what gets exported. */
+  private exportText(): string {
+    const visible = this.stack().layers.filter(layer => layer.visible);
+    return layersToSvg(visible.length ? { ...this.stack(), layers: visible } : singleLayer([]), CANVAS_WIDTH, CANVAS_HEIGHT);
   }
 
   /** The drawing's file life cycle. Its snapshot is the drawing as SVG text. */
@@ -551,15 +632,20 @@ export class VectorEditorComponent implements OnInit, UnsavedWork {
     untitledName: 'drawing',
     newLabel: 'New drawing',
     saveFileName: 'asset.svg',
-    load: async blob => this.reset(svgToShapes(await blob.text())),
+    load: async blob => this.reset(svgToLayers(await blob.text())),
     encode: async () => new Blob([this.svgText()], { type: 'image/svg+xml' }),
     exportFile: async format => format === 'svg'
-      ? new Blob([this.svgText()], { type: 'image/svg+xml' })
-      : exportImage(this.api, await rasterizeSvg(this.svgText(), CANVAS_WIDTH, CANVAS_HEIGHT, this.scale()), format),
-    clear: () => this.reset([]),
+      ? new Blob([this.exportText()], { type: 'image/svg+xml' })
+      : exportImage(this.api, await rasterizeSvg(this.exportText(), CANVAS_WIDTH, CANVAS_HEIGHT, this.scale()), format),
+    clear: () => this.reset(singleLayer([])),
     snapshot: () => this.svgText(),
     isUnchanged: (saved, now) => saved === now,
-    isEmpty: () => this.shapes().length === 0,
+    isEmpty: () => this.stack().layers.every(layer => layer.content.length === 0),
+    memoryUsage: () => measure(
+      this.stack().layers.flatMap(l => l.content),
+      this.history.entries().flatMap(stack => stack.layers.flatMap(l => l.content)),
+      shapeBytes,
+    ),
     finishPendingWork: () => this.finishCurve(),
     hasPendingWork: () => (this.curve()?.length ?? 0) > 1,
   });
@@ -575,4 +661,9 @@ export class VectorEditorComponent implements OnInit, UnsavedWork {
   save() {
     return this.doc.save();
   }
+}
+
+/** A shape's approximate size in memory: its JSON, at two bytes a character. */
+function shapeBytes(shape: Shape): number {
+  return JSON.stringify(shape).length * 2;
 }

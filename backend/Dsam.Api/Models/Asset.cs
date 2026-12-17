@@ -5,7 +5,8 @@ public enum AssetKind
     Raster,
     Vector,
     Audio,
-    Model
+    Model,
+    Pixel
 }
 
 /// <summary>Metadata for one asset. The bytes live on disk as {Id}{Extension}.</summary>

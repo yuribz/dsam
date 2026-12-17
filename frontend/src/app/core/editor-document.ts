@@ -4,6 +4,7 @@ import { Asset, AssetKind, AssetService, ConvertKind } from './asset.service';
 import { downloadBlob, safeFileName } from './download';
 import { describeError } from './errors';
 import { ExportFormat } from './export-formats';
+import { MemoryUsage } from './memory';
 import { UnsavedWork, saveTarget } from './unsaved';
 
 /**
@@ -37,6 +38,8 @@ export interface DocumentAdapter<Snapshot> {
   snapshot(): Snapshot | Promise<Snapshot>;
   isUnchanged(saved: Snapshot, now: Snapshot): boolean;
   isEmpty(): boolean;
+  /** How much memory the work and its undo history take, for the status bar. */
+  memoryUsage?(): MemoryUsage;
 
   /** Finishes anything half-done (a curve being drawn, a recording) before saving or exporting. */
   finishPendingWork?(): void | Promise<void>;
@@ -92,6 +95,11 @@ export class EditorDocument<Snapshot> implements UnsavedWork {
 
   get newLabel(): string {
     return this.adapter.newLabel;
+  }
+
+  /** How much memory the open work takes, or null if the editor does not say. */
+  memoryUsage(): MemoryUsage | null {
+    return this.adapter.memoryUsage?.() ?? null;
   }
 
   /** Records the work as it is now as the saved state. */

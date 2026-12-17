@@ -14,7 +14,7 @@
             <input type="number" [value]="height" (change)="height = +$any($event.target).value" min="1" max="4096" />
           </div>
           <button class="menu-item" (click)="resize()">Resize canvas</button>
-          <button class="menu-item" (click)="clear()">Clear canvas</button>
+          <button class="menu-item" (click)="clear()">Clear layer</button>
         </app-menu>
         <app-menu label="Selection" [menus]="menus">
           <button class="menu-item" (click)="selectAll()">Select all <kbd>Ctrl+A</kbd></button>
@@ -23,6 +23,9 @@
           <button class="menu-item" [disabled]="!hasSelection()" (click)="cut()">Cut <kbd>Ctrl+X</kbd></button>
           <button class="menu-item" [disabled]="!canPaste()" (click)="paste()">Paste <kbd>Ctrl+V</kbd></button>
           <button class="menu-item" [disabled]="!hasSelection()" (click)="deleteSelection()">Delete selection <kbd>Del</kbd></button>
+        </app-menu>
+        <app-menu label="View" [menus]="menus">
+          <app-canvas-color [setting]="canvasColor" />
         </app-menu>
         <app-menu label="Settings" [menus]="menus">
           <button class="menu-item" (click)="showHelp.set(!showHelp())">Keyboard shortcuts <kbd>?</kbd></button>
@@ -94,8 +97,12 @@
     <app-toolbox [tools]="tools" [active]="tool()" (pick)="setTool($event)" />
 
     <div class="scroller" appZoom #zoom="appZoom">
-      <div class="canvas-wrap checker">
-        <canvas #main width="800" height="600"></canvas>
+      <div class="canvas-wrap checker"
+           [style.background-color]="canvasColor.value()"
+           [style.background-image]="canvasColor.value() ? 'none' : null">
+        <canvas #below class="under" width="800" height="600"></canvas>
+        <canvas #main class="active-layer" width="800" height="600"></canvas>
+        <canvas #above class="over" width="800" height="600"></canvas>
         <canvas
           #overlay
           class="overlay"
@@ -109,6 +116,9 @@
           (contextmenu)="$event.preventDefault()"></canvas>
       </div>
     </div>
+
+    <app-layers-panel [stack]="layers()" (pick)="selectLayer($event)" (add)="addLayer()" (remove)="removeLayer($event)"
+                      (toggle)="toggleLayer($event)" (move)="moveLayer($event.id, $event.by)" />
 
     @if (showHelp()) {
       <app-shortcut-help [shortcuts]="shortcuts" />

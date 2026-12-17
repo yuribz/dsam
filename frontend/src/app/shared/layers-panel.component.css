@@ -1,0 +1,15 @@
+:host {
+  position: absolute; top: 8px; right: 8px; z-index: 5; width: 210px;
+  background: var(--panel); border: 1px solid var(--line); border-radius: 10px;
+  box-shadow: 0 6px 24px rgb(0 0 0 / 0.14); padding: 6px; font-size: 13px;
+}
+.head { display: flex; align-items: center; gap: 6px; padding: 0 2px 4px 6px; font-weight: 600; }
+.count { flex: 1; font-weight: 400; color: var(--muted); font-variant-numeric: tabular-nums; }
+.head button { width: 26px; height: 26px; padding: 0; line-height: 1; }
+ul { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 2px; }
+li { display: flex; align-items: center; gap: 2px; padding: 2px 4px; border-radius: 6px; border: 1px solid transparent; }
+li.active { background: var(--selected); border-color: var(--accent); }
+li.hidden-layer .name { color: var(--muted); text-decoration: line-through; }
+input { margin: 0; accent-color: var(--accent); }
+.name { flex: 1; min-width: 0; padding: 4px 6px; border: none; background: transparent; text-align: left; font-size: 13px; }
+.act { width: 24px; height: 24px; padding: 0; border-color: transparent; background: transparent; line-height: 1; }

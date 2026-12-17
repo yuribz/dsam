@@ -20,6 +20,17 @@
       <ng-content />
     </div>
 
-    <footer class="statusbar" role="status">{{ doc().status() }}</footer>
+    <footer class="statusbar">
+      <span class="status" role="status">{{ doc().status() }}</span>
+      @if (memory(); as usage) {
+        <span class="memory" [title]="'Project: ' + formatBytes(usage.content) + '\nUndo history: ' + formatBytes(usage.history) + '\nEstimated memory in this browser tab'">
+          Memory {{ formatBytes(usage.content + usage.history) }}
+          <span class="detail">(project {{ formatBytes(usage.content) }} · undo {{ formatBytes(usage.history) }})</span>
+        </span>
+      }
+      @if (doc().current(); as asset) {
+        <span class="memory" title="Size of the saved file in your library">Saved file {{ formatBytes(asset.size) }}</span>
+      }
+    </footer>
   </section>
 </div>

@@ -1,1 +1,5 @@
 /* Shared editor look lives in src/styles.css. */
+
+/* `main` gives the stack its size; the flattened layers lie exactly under and over it. */
+.under, .over { position: absolute; inset: 0; pointer-events: none; }
+.active-layer { position: relative; }

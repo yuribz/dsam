@@ -1,0 +1,40 @@
+/* Shared editor look lives in src/styles.css. */
+
+.art {
+  position: relative;
+  cursor: crosshair;
+  touch-action: none;
+}
+
+canvas {
+  display: block;
+  width: 100%;
+  height: 100%;
+  image-rendering: pixelated;
+}
+
+.grid, .hover {
+  position: absolute;
+  pointer-events: none;
+}
+
+/* --line is one screen pixel, whatever the zoom. */
+.grid {
+  inset: 0;
+  background-image:
+    linear-gradient(to right, rgb(128 128 128 / 0.35) var(--line), transparent var(--line)),
+    linear-gradient(to bottom, rgb(128 128 128 / 0.35) var(--line), transparent var(--line));
+  background-size: var(--cell) var(--cell);
+}
+
+.hover {
+  width: var(--cell);
+  height: var(--cell);
+  box-sizing: border-box;
+  border: var(--line) solid var(--accent);
+}
+
+.readout {
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+}

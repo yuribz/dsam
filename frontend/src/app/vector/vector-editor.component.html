@@ -16,12 +16,15 @@
           @for (op of booleanOps; track op.id) {
             <button class="menu-item" [disabled]="selected().length < 2" (click)="combine(op.id)">{{ op.label }}</button>
           }
-          <button class="menu-item" [disabled]="shapes().length === 0" (click)="clear()">Clear all</button>
+          <button class="menu-item" [disabled]="shapes().length === 0" (click)="clear()">Clear layer</button>
         </app-menu>
         <app-menu label="Selection" [menus]="menus">
           <button class="menu-item" (click)="selectAll()">Select all <kbd>Ctrl+A</kbd></button>
           <button class="menu-item" [disabled]="!selected().length" (click)="deselect()">Deselect <kbd>Esc</kbd></button>
           <button class="menu-item" [disabled]="!selected().length" (click)="deleteSelection()">Delete selection <kbd>Del</kbd></button>
+        </app-menu>
+        <app-menu label="View" [menus]="menus">
+          <app-canvas-color [setting]="canvasColor" />
         </app-menu>
         <app-menu label="Settings" [menus]="menus">
           <button class="menu-item" (click)="showHelp.set(!showHelp())">Keyboard shortcuts <kbd>?</kbd></button>
@@ -102,8 +105,16 @@
         (pointermove)="move($event)"
         (pointerup)="up()"
         (pointercancel)="up()">
-        <rect width="100%" height="100%" fill="#5e5e6e" pointer-events="none" />
-        @for (shape of drawn(); track $index; let i = $index) {
+        <rect width="100%" height="100%" [attr.fill]="canvasColor.value() ?? '#5e5e6e'" pointer-events="none" />
+        <g pointer-events="none">
+          @for (layer of otherLayers().below; track layer.id) {
+            @for (shape of layer.content; track $index) {
+              <path [attr.d]="outlinePathD(shape)" [attr.stroke]="shape.stroke" [attr.stroke-width]="shape.width"
+                    [attr.fill]="shape.fill ?? 'none'" fill-rule="evenodd" stroke-linecap="round" stroke-linejoin="round" />
+            }
+          }
+        </g>
+        @for (shape of layerVisible() ? drawn() : []; track $index; let i = $index) {
           @switch (shape.kind) {
             @case ('pen') {
               <path [attr.d]="penPathD(shape)" [attr.stroke]="shape.stroke" [attr.stroke-width]="shape.width"
@@ -153,8 +164,17 @@
           }
         }
 
+        <g pointer-events="none">
+          @for (layer of otherLayers().above; track layer.id) {
+            @for (shape of layer.content; track $index) {
+              <path [attr.d]="outlinePathD(shape)" [attr.stroke]="shape.stroke" [attr.stroke-width]="shape.width"
+                    [attr.fill]="shape.fill ?? 'none'" fill-rule="evenodd" stroke-linecap="round" stroke-linejoin="round" />
+            }
+          }
+        </g>
+
         <!-- Invisible copies that catch the pointer, widened so thin strokes are easy to hit. -->
-        @if (tool() === 'select' || tool() === 'node') {
+        @if (layerVisible() && (tool() === 'select' || tool() === 'node')) {
           @for (shape of shapes(); track $index; let i = $index) {
             <path class="hit" [attr.data-hit]="i" [attr.d]="outlinePathD(shape)" stroke="transparent"
                   [attr.stroke-width]="hitWidth(shape, zoom.level())" [attr.fill]="shape.fill ? 'transparent' : 'none'"
@@ -204,6 +224,9 @@
         }
       </svg>
     </div>
+
+    <app-layers-panel [stack]="stack()" (pick)="selectLayer($event)" (add)="addLayer()" (remove)="removeLayer($event)"
+                      (toggle)="toggleLayer($event)" (move)="moveLayer($event.id, $event.by)" />
 
     @if (showHelp()) {
       <app-shortcut-help [shortcuts]="shortcuts" />

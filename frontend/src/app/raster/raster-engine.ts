@@ -1,4 +1,8 @@
 import { hexToRgb, rgbToHex } from '../shared/color';
+import {
+  LayerStack, activeLayer, addLayer, moveLayer, removeLayer, singleLayer, stackOf, makeLayer, toggleLayer,
+} from '../core/layers';
+import type { MemoryUsage } from '../core/memory';
 import { floodFill } from './flood-fill';
 import { Selection } from './selection';
 
@@ -13,14 +17,22 @@ export type ShapeMode = 'outline' | 'fill' | 'both';
 const TAU = Math.PI * 2;
 const MAX_HISTORY_BYTES = 200_000_000;
 
+/** One undoable change: pixels of one layer, a layer shown or hidden, or layers added, removed or reordered. */
+type Step =
+  | { type: 'pixels'; layerId: number; image: ImageData }
+  | { type: 'visibility'; layerId: number }
+  | { type: 'layers'; stack: LayerStack<ImageData> };
+
 /** What the pointer is doing between pointerDown and pointerUp. */
 type Gesture = 'none' | 'stroke' | 'shape' | 'select';
 
 /**
  * All the canvas logic for the raster editor, with no Angular in it.
  *
- * Two stacked canvases:
- *  - `main`    the actual picture (this is what gets saved)
+ * Four stacked canvases, bottom to top:
+ *  - `below`   the visible layers under the active one, flattened
+ *  - `main`    the active layer: every tool draws here
+ *  - `above`   the visible layers over the active one, flattened
  *  - `overlay` temporary things: shape previews, the selection outline, and a
  *              selection that is being moved ("floating")
  *
@@ -47,8 +59,10 @@ export class RasterEngine {
   private readonly overlayCtx: CanvasRenderingContext2D;
   private readonly selectionState: Selection;
 
-  private undoStack: ImageData[] = [];
-  private redoStack: ImageData[] = [];
+  /** The layers. The active layer's pixels live in `main`; its own canvas is stale until it is deselected. */
+  private stack!: LayerStack<HTMLCanvasElement>;
+  private undoStack: Step[] = [];
+  private redoStack: Step[] = [];
 
   private gesture: Gesture = 'none';
   private start: Point = { x: 0, y: 0 };
@@ -59,7 +73,12 @@ export class RasterEngine {
   private preview: { from: Point; to: Point; constrain: boolean } | null = null;
   private stamps = new Map<string, HTMLCanvasElement>();
 
-  constructor(private readonly main: HTMLCanvasElement, private readonly overlay: HTMLCanvasElement) {
+  constructor(
+    private readonly main: HTMLCanvasElement,
+    private readonly overlay: HTMLCanvasElement,
+    private readonly below: HTMLCanvasElement,
+    private readonly above: HTMLCanvasElement,
+  ) {
     this.mainCtx = main.getContext('2d', { willReadFrequently: true })!;
     this.overlayCtx = overlay.getContext('2d')!;
     this.selectionState = new Selection(main, this.mainCtx, {
@@ -67,7 +86,15 @@ export class RasterEngine {
       render: () => this.render(),
       changed: () => this.changed(),
     });
+    this.stack = singleLayer(this.newCanvas());
+    below.width = above.width = main.width;
+    below.height = above.height = main.height;
   }
+
+  /** The layers, for the layers panel. */
+  get layers(): LayerStack<unknown> { return this.stack; }
+  /** False while the active layer is hidden, when drawing on it would be invisible. */
+  get canDraw() { return activeLayer(this.stack).visible; }
 
   get width() { return this.main.width; }
   get height() { return this.main.height; }
@@ -95,6 +122,7 @@ export class RasterEngine {
       this.pickColor(p, this.useSecondary || opts.shift ? 'secondary' : 'primary');
       return;
     }
+    if (!this.canDraw) return;
 
     switch (this.tool) {
       case 'brush':
@@ -169,7 +197,7 @@ export class RasterEngine {
   // ---------------------------------------------------------------------------
 
   /**
-   * Reads one pixel of the main canvas (any floating selection is dropped onto it first, so
+   * Reads one pixel of the flattened picture (any floating selection is dropped onto it first, so
    * what you see is what you pick). Colours have no alpha, so the pixel's RGB is used as is.
    * A fully transparent pixel has no colour: nothing is picked. Returns the hex, or null.
    */
@@ -177,7 +205,7 @@ export class RasterEngine {
     this.commitFloating();
     const x = Math.floor(p.x), y = Math.floor(p.y);
     if (x < 0 || y < 0 || x >= this.width || y >= this.height) return null;
-    const pixel = this.mainCtx.getImageData(x, y, 1, 1).data;
+    const pixel = this.flattened().getContext('2d')!.getImageData(x, y, 1, 1).data;
     if (pixel[3] === 0) return null;
     const hex = rgbToHex(pixel[0], pixel[1], pixel[2]);
     this.onPick(hex, slot);
@@ -215,27 +243,162 @@ export class RasterEngine {
   }
 
   // ---------------------------------------------------------------------------
+  // Layers
+  // ---------------------------------------------------------------------------
+
+  selectLayer(id: number) {
+    if (id === this.stack.activeId) return;
+    this.commitFloating();
+    this.selectionState.unselect();
+    this.activate(id);
+    this.render();
+    this.changed();
+  }
+
+  addLayer() {
+    this.restack(addLayer(this.stack, this.newCanvas()));
+  }
+
+  removeLayer(id: number) {
+    this.restack(removeLayer(this.stack, id));
+  }
+
+  moveLayer(id: number, by: 1 | -1) {
+    this.restack(moveLayer(this.stack, id, by));
+  }
+
+  toggleLayer(id: number) {
+    this.commitFloating();
+    this.selectionState.unselect();
+    this.record({ type: 'visibility', layerId: id });
+    this.stack = toggleLayer(this.stack, id);
+    this.composite();
+    this.render();
+    this.changed();
+  }
+
+  /** Switches to a stack with layers added, removed or reordered, as one undo step. */
+  private restack(next: LayerStack<HTMLCanvasElement>) {
+    if (next === this.stack) return;
+    this.commitFloating();
+    this.selectionState.unselect();
+    this.record({ type: 'layers', stack: this.capture() });
+    this.storeActive();
+    this.stack = next;
+    this.showActive();
+    this.render();
+    this.changed();
+  }
+
+  private activate(id: number) {
+    if (id === this.stack.activeId) return;
+    this.storeActive();
+    this.stack = { ...this.stack, activeId: id };
+    this.showActive();
+  }
+
+  /** Copies `main` back into the active layer's own canvas. */
+  private storeActive() {
+    const context = activeLayer(this.stack).content.getContext('2d')!;
+    context.clearRect(0, 0, this.width, this.height);
+    context.drawImage(this.main, 0, 0);
+  }
+
+  /** Puts the active layer's pixels into `main`, and the other layers around it. */
+  private showActive() {
+    const canvas = activeLayer(this.stack).content;
+    this.mainCtx.putImageData(canvas.getContext('2d')!.getImageData(0, 0, this.width, this.height), 0, 0);
+    this.composite();
+  }
+
+  /** Redraws the flattened layers under and over the active one. */
+  private composite() {
+    const active = this.stack.layers.findIndex(l => l.id === this.stack.activeId);
+    const below = this.below.getContext('2d')!;
+    const above = this.above.getContext('2d')!;
+    below.clearRect(0, 0, this.width, this.height);
+    above.clearRect(0, 0, this.width, this.height);
+    this.stack.layers.forEach((layer, i) => {
+      if (i !== active && layer.visible) (i < active ? below : above).drawImage(layer.content, 0, 0);
+    });
+    this.main.style.visibility = this.canDraw ? '' : 'hidden';
+  }
+
+  private newCanvas(width = this.width, height = this.height): HTMLCanvasElement {
+    const canvas = document.createElement('canvas');
+    canvas.width = width;
+    canvas.height = height;
+    canvas.getContext('2d', { willReadFrequently: true });
+    return canvas;
+  }
+
+  /** The canvas holding a layer's current pixels. */
+  private pixelsOf(id: number): HTMLCanvasElement {
+    return id === this.stack.activeId ? this.main : this.stack.layers.find(l => l.id === id)!.content;
+  }
+
+  /** A copy of every layer's pixels. */
+  capture(): LayerStack<ImageData> {
+    return {
+      activeId: this.stack.activeId,
+      layers: this.stack.layers.map(layer => ({
+        ...layer,
+        content: this.pixelsOf(layer.id).getContext('2d')!.getImageData(0, 0, this.width, this.height),
+      })),
+    };
+  }
+
+  private restore(saved: LayerStack<ImageData>) {
+    this.stack = {
+      activeId: saved.activeId,
+      layers: saved.layers.map(layer => {
+        const canvas = this.newCanvas();
+        canvas.getContext('2d')!.putImageData(layer.content, 0, 0);
+        return { ...layer, content: canvas };
+      }),
+    };
+    this.showActive();
+  }
+
+  // ---------------------------------------------------------------------------
   // Document actions
   // ---------------------------------------------------------------------------
 
   /** Replaces the picture with an image and sizes the canvas to fit. */
   loadImage(img: CanvasImageSource & { width: number; height: number }) {
-    this.setSize(img.width, img.height);
-    this.mainCtx.clearRect(0, 0, this.width, this.height);
-    this.mainCtx.drawImage(img, 0, 0);
+    this.loadLayers([{ name: 'Layer 1', visible: true, image: img }]);
   }
 
-  /** Changes the canvas size, keeping the picture's top-left part. Clears undo history. */
+  /** Replaces the picture with layers, bottom first. The first image sets the canvas size. */
+  loadLayers(layers: { name: string; visible: boolean; image: CanvasImageSource & { width: number; height: number } }[]) {
+    this.setSize(layers[0].image.width, layers[0].image.height);
+    this.stack = stackOf(layers.map(({ name, visible, image }) => {
+      const canvas = this.newCanvas();
+      canvas.getContext('2d')!.drawImage(image, 0, 0);
+      return makeLayer(name, canvas, visible);
+    }));
+    this.showActive();
+    this.changed();
+  }
+
+  /** Changes the canvas size, keeping the top-left part of every layer. Clears undo history. */
   resize(width: number, height: number) {
-    const kept = document.createElement('canvas');
-    kept.width = this.width;
-    kept.height = this.height;
-    kept.getContext('2d')!.drawImage(this.main, 0, 0);
-
+    this.commitFloating();
+    this.storeActive();
+    const kept = this.stack;
     this.setSize(width, height);
-    this.mainCtx.drawImage(kept, 0, 0);
+    this.stack = {
+      ...kept,
+      layers: kept.layers.map(layer => {
+        const canvas = this.newCanvas();
+        canvas.getContext('2d')!.drawImage(layer.content, 0, 0);
+        return { ...layer, content: canvas };
+      }),
+    };
+    this.showActive();
   }
 
+  /** Erases the active layer. */
   clear() {
     this.commitFloating();
     this.snapshot();
@@ -244,23 +407,42 @@ export class RasterEngine {
     this.render();
   }
 
-  /** Starts a fresh transparent picture. */
+  /** Starts a fresh transparent picture with one layer. */
   reset(width = this.width, height = this.height) {
     this.setSize(width, height);
+    this.stack = singleLayer(this.newCanvas());
     this.mainCtx.clearRect(0, 0, width, height);
+    this.composite();
+    this.changed();
   }
 
-  /** The drawing as a canvas (a floating selection is dropped first), for exporting in other formats. */
+  /** The visible layers flattened into a new canvas. */
+  private flattened(): HTMLCanvasElement {
+    const canvas = this.newCanvas();
+    const context = canvas.getContext('2d')!;
+    for (const layer of this.stack.layers) {
+      if (layer.visible) context.drawImage(this.pixelsOf(layer.id), 0, 0);
+    }
+    return canvas;
+  }
+
+  /** The drawing as it looks (a floating selection is dropped first), for exporting. */
   exportCanvas(): HTMLCanvasElement {
     this.commitFloating();
-    return this.main;
+    return this.flattened();
   }
 
-  async toBlob(): Promise<Blob> {
+  /** Each layer on its own canvas, bottom first, for saving. */
+  layerCanvases(): { name: string; visible: boolean; canvas: HTMLCanvasElement }[] {
     this.commitFloating();
-    return new Promise((resolve, reject) =>
-      this.main.toBlob(b => (b ? resolve(b) : reject(new Error('Could not encode the canvas.'))), 'image/png'),
-    );
+    return this.stack.layers.map(({ id, name, visible }) => ({ name, visible, canvas: this.pixelsOf(id) }));
+  }
+
+  memoryUsage(): MemoryUsage {
+    // One canvas per layer, plus main, below, above and the overlay; four bytes per pixel.
+    const content = (this.stack.layers.length + 4) * this.width * this.height * 4;
+    const history = [...this.undoStack, ...this.redoStack].reduce((sum, step) => sum + stepBytes(step), 0);
+    return { content, history };
   }
 
   // ---------------------------------------------------------------------------
@@ -268,34 +450,54 @@ export class RasterEngine {
   // ---------------------------------------------------------------------------
 
   undo() {
-    this.commitFloating();
-    const previous = this.undoStack.pop();
-    if (!previous) return;
-    this.redoStack.push(this.mainCtx.getImageData(0, 0, this.width, this.height));
-    this.mainCtx.putImageData(previous, 0, 0);
-    this.selectionState.unselect();
-    this.render();
-    this.changed();
+    this.travel(this.undoStack, this.redoStack);
   }
 
   redo() {
+    this.travel(this.redoStack, this.undoStack);
+  }
+
+  /** Takes a step off one stack, applies it, and puts its opposite on the other. */
+  private travel(from: Step[], to: Step[]) {
     this.commitFloating();
-    const next = this.redoStack.pop();
-    if (!next) return;
-    this.undoStack.push(this.mainCtx.getImageData(0, 0, this.width, this.height));
-    this.mainCtx.putImageData(next, 0, 0);
+    const step = from.pop();
+    if (!step) return;
+    switch (step.type) {
+      case 'pixels':
+        this.activate(step.layerId);
+        to.push(this.pixelStep());
+        this.mainCtx.putImageData(step.image, 0, 0);
+        break;
+      case 'visibility':
+        to.push(step);
+        this.stack = toggleLayer(this.stack, step.layerId);
+        this.composite();
+        break;
+      case 'layers':
+        to.push({ type: 'layers', stack: this.capture() });
+        this.restore(step.stack);
+        break;
+    }
     this.selectionState.unselect();
     this.render();
     this.changed();
   }
 
-  /** Saves the current picture so the next change can be undone. */
+  private pixelStep(): Step {
+    return { type: 'pixels', layerId: this.stack.activeId, image: this.mainCtx.getImageData(0, 0, this.width, this.height) };
+  }
+
+  /** Saves the active layer as it is now, so the next change can be undone. */
   private snapshot() {
-    this.undoStack.push(this.mainCtx.getImageData(0, 0, this.width, this.height));
+    this.record(this.pixelStep());
+  }
+
+  private record(step: Step) {
+    this.undoStack.push(step);
     this.redoStack = [];
-    // Big canvases use a lot of memory per snapshot, so cap by size, not count.
-    const maxEntries = Math.max(5, Math.floor(MAX_HISTORY_BYTES / (this.width * this.height * 4)));
-    while (this.undoStack.length > maxEntries) this.undoStack.shift();
+    // Big canvases use a lot of memory per step, so cap by size, not count (but always keep a few).
+    let bytes = this.undoStack.reduce((sum, s) => sum + stepBytes(s), 0);
+    while (this.undoStack.length > 5 && bytes > MAX_HISTORY_BYTES) bytes -= stepBytes(this.undoStack.shift()!);
     this.changed();
   }
 
@@ -583,8 +785,8 @@ export class RasterEngine {
   private setSize(width: number, height: number) {
     const w = Math.max(1, Math.min(4096, Math.round(width)));
     const h = Math.max(1, Math.min(4096, Math.round(height)));
-    this.main.width = this.overlay.width = w;
-    this.main.height = this.overlay.height = h;
+    this.main.width = this.overlay.width = this.below.width = this.above.width = w;
+    this.main.height = this.overlay.height = this.below.height = this.above.height = h;
     this.undoStack = [];
     this.redoStack = [];
     this.selectionState.reset();
@@ -594,5 +796,13 @@ export class RasterEngine {
 
   private changed() {
     this.onChange();
+  }
+}
+
+function stepBytes(step: Step): number {
+  switch (step.type) {
+    case 'pixels': return step.image.data.byteLength;
+    case 'visibility': return 0;
+    case 'layers': return step.stack.layers.reduce((sum, layer) => sum + layer.content.data.byteLength, 0);
   }
 }

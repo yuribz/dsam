@@ -7,6 +7,7 @@ import { Asset, AssetService } from '../core/asset.service';
 import { EditorDocument } from '../core/editor-document';
 import { describeError } from '../core/errors';
 import { UndoHistory } from '../core/history';
+import { measure } from '../core/memory';
 import { Shortcut, isTyping } from '../core/keyboard';
 import { MenuState } from '../core/menu-state';
 import { UnsavedWork } from '../core/unsaved';
@@ -457,6 +458,11 @@ export class AudioEditorComponent implements OnInit, OnDestroy, UnsavedWork {
     snapshot: () => this.tracks(),
     isUnchanged: (saved, now) => now.length === 0 || now === saved,
     isEmpty: () => this.tracks().length === 0,
+    memoryUsage: () => measure(
+      this.tracks().flatMap(t => t.clip.channels),
+      this.history.entries().flatMap(tracks => tracks.flatMap(t => t.clip.channels)),
+      samples => samples.byteLength,
+    ),
     finishPendingWork: () => this.stopRecording(),
     hasPendingWork: () => this.recording(),
     whyNotSave: () => this.whyNothingToMix('save'),

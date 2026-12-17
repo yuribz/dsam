@@ -1,0 +1,14 @@
+<div class="title">Canvas color</div>
+<div class="row">
+  @for (preset of presets; track preset.color) {
+    <button type="button" class="chip" [class.current]="setting().value() === preset.color"
+            [style.background]="preset.color" [title]="preset.label" [attr.aria-label]="preset.label"
+            (click)="setting().set(preset.color)"></button>
+  }
+</div>
+<label class="menu-item">
+  <input type="color" [value]="setting().value() ?? '#ffffff'" (input)="setting().set($any($event.target).value)" />
+  Custom…
+</label>
+<button type="button" class="menu-item" [disabled]="!setting().value()" (click)="setting().set(null)">Default background</button>
+<div class="note">Shown behind transparent areas. Not saved or exported.</div>

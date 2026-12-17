@@ -155,6 +155,28 @@ export class ModelScene {
     return this.content.children.length;
   }
 
+  /** Bytes of geometry and texture pixels in the model. */
+  get memoryBytes(): number {
+    const sizes = new Map<object, number>();
+    this.content.traverse(o => {
+      const mesh = o as THREE.Mesh;
+      if (!mesh.isMesh) return;
+      for (const attribute of [...Object.values(mesh.geometry.attributes), mesh.geometry.index]) {
+        if (!attribute) continue;
+        const array = 'data' in attribute ? attribute.data.array : attribute.array;
+        sizes.set(array, array.byteLength);
+      }
+      for (const material of Array.isArray(mesh.material) ? mesh.material : [mesh.material]) {
+        for (const value of Object.values(material)) {
+          const texture = value as THREE.Texture | null;
+          const image = texture?.isTexture ? (texture.image as { width?: number; height?: number } | null) : null;
+          if (image?.width && image.height) sizes.set(image, image.width * image.height * 4);
+        }
+      }
+    });
+    return [...sizes.values()].reduce((sum, bytes) => sum + bytes, 0);
+  }
+
   addPrimitive(kind: Primitive, color: string) {
     const geometry = {
       box: () => new THREE.BoxGeometry(1, 1, 1),

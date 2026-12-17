@@ -15,6 +15,10 @@ public static class AssetRules
             [".jpg"] = "image/jpeg",
             [".webp"] = "image/webp",
         },
+        [AssetKind.Pixel] = new(StringComparer.OrdinalIgnoreCase)
+        {
+            [".png"] = "image/png",
+        },
         [AssetKind.Vector] = new(StringComparer.OrdinalIgnoreCase)
         {
             [".svg"] = "image/svg+xml",

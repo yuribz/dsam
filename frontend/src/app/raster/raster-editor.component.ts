@@ -2,11 +2,16 @@ import { AfterViewInit, Component, ElementRef, HostListener, computed, effect, i
 import { AssetService } from '../core/asset.service';
 import { EditorDocument } from '../core/editor-document';
 import { IMAGE_EXPORTS } from '../core/export-formats';
-import { exportImage } from '../core/image-export';
+import { canvasToBlob, exportImage } from '../core/image-export';
+import { CanvasColor } from '../core/canvas-color';
+import { LayerStack, needsLayerData, sameLayers, singleLayer } from '../core/layers';
+import { StoredLayer, embedLayers, extractLayers } from '../core/png-layers';
 import { hasCommandKey, isTyping, toolForKey } from '../core/keyboard';
 import { MenuState } from '../core/menu-state';
 import { UnsavedWork } from '../core/unsaved';
+import { CanvasColorComponent } from '../shared/canvas-color.component';
 import { ColorBarComponent } from '../shared/color-bar.component';
+import { LayersPanelComponent } from '../shared/layers-panel.component';
 import { EditorFrameComponent } from '../shared/editor-frame.component';
 import { FileMenuComponent } from '../shared/file-menu.component';
 import { IconComponent } from '../shared/icon.component';
@@ -21,7 +26,7 @@ import { BRUSHES, SHAPE_MODES, SHAPES, SHORTCUTS, TOOLS } from './raster-tools';
   selector: 'app-raster-editor',
   imports: [
     EditorFrameComponent, ColorBarComponent, FileMenuComponent, MenuComponent, IconComponent, ZoomDirective,
-    ToolboxComponent, ShortcutHelpComponent,
+    ToolboxComponent, ShortcutHelpComponent, CanvasColorComponent, LayersPanelComponent,
   ],
   templateUrl: './raster-editor.component.html',
   styleUrl: './raster-editor.component.css',
@@ -30,6 +35,11 @@ export class RasterEditorComponent implements AfterViewInit, UnsavedWork {
   private api = inject(AssetService);
   private mainRef = viewChild.required<ElementRef<HTMLCanvasElement>>('main');
   private overlayRef = viewChild.required<ElementRef<HTMLCanvasElement>>('overlay');
+  private belowRef = viewChild.required<ElementRef<HTMLCanvasElement>>('below');
+  private aboveRef = viewChild.required<ElementRef<HTMLCanvasElement>>('above');
+
+  readonly canvasColor = new CanvasColor('raster');
+  layers = signal<LayerStack<unknown>>(singleLayer(null));
 
   readonly tools = TOOLS;
   readonly brushes = BRUSHES;
@@ -73,11 +83,16 @@ export class RasterEditorComponent implements AfterViewInit, UnsavedWork {
   }
 
   ngAfterViewInit() {
-    this.engine = new RasterEngine(this.mainRef().nativeElement, this.overlayRef().nativeElement);
+    this.engine = new RasterEngine(
+      this.mainRef().nativeElement, this.overlayRef().nativeElement,
+      this.belowRef().nativeElement, this.aboveRef().nativeElement,
+    );
     this.engine.onChange = () => {
       this.canUndo.set(this.engine.canUndo);
       this.canRedo.set(this.engine.canRedo);
+      this.layers.set(this.engine.layers);
     };
+    queueMicrotask(() => this.layers.set(this.engine.layers));
     this.engine.primary = this.primary();
     this.engine.secondary = this.secondary();
     this.engine.size = this.size();
@@ -92,6 +107,7 @@ export class RasterEditorComponent implements AfterViewInit, UnsavedWork {
   // --- pointer input -------------------------------------------------------
 
   down(e: PointerEvent) {
+    if (this.tool() !== 'eyedropper' && !e.altKey && !this.canDraw()) return;
     this.overlayRef().nativeElement.setPointerCapture(e.pointerId);
     this.engine.pointerDown(this.point(e), { button: e.button, shift: e.shiftKey, alt: e.altKey });
   }
@@ -151,7 +167,22 @@ export class RasterEditorComponent implements AfterViewInit, UnsavedWork {
 
   undo() { this.engine.undo(); }
   redo() { this.engine.redo(); }
-  clear() { this.engine.clear(); }
+  clear() { if (this.canDraw()) this.engine.clear(); }
+
+  // --- layers --------------------------------------------------------------
+
+  selectLayer(id: number) { this.engine.selectLayer(id); }
+  addLayer() { this.engine.addLayer(); }
+  removeLayer(id: number) { this.engine.removeLayer(id); }
+  toggleLayer(id: number) { this.engine.toggleLayer(id); }
+  moveLayer(id: number, by: 1 | -1) { this.engine.moveLayer(id, by); }
+
+  /** False (with a message) while the active layer is hidden. */
+  private canDraw(): boolean {
+    if (this.engine.canDraw) return true;
+    this.doc.status.set('This layer is hidden. Show it, or pick another layer, to draw.');
+    return false;
+  }
 
   // --- menu bar ------------------------------------------------------------
 
@@ -164,11 +195,12 @@ export class RasterEditorComponent implements AfterViewInit, UnsavedWork {
   }
 
   deselect() { this.engine.deselect(); }
-  deleteSelection() { this.engine.deleteSelection(); }
+  deleteSelection() { if (this.canDraw()) this.engine.deleteSelection(); }
   copy() { void this.engine.copy(); }
-  cut() { void this.engine.cut(); }
+  cut() { if (this.canDraw()) void this.engine.cut(); }
 
   paste() {
+    if (!this.canDraw()) return;
     this.setTool('select');
     this.engine.pasteInternal();
     this.doc.status.set('Pasted: drag to move, Enter to drop');
@@ -205,7 +237,7 @@ export class RasterEditorComponent implements AfterViewInit, UnsavedWork {
           if (this.engine.selection) { e.preventDefault(); void this.engine.copy(); }
           break;
         case 'x':
-          if (this.engine.selection) { e.preventDefault(); void this.engine.cut(); }
+          if (this.engine.selection) { e.preventDefault(); this.cut(); }
           break;
         // Ctrl+V is handled by the "paste" event below, so images from other apps work too.
       }
@@ -228,7 +260,7 @@ export class RasterEditorComponent implements AfterViewInit, UnsavedWork {
       case ']': this.setSize(this.size() + this.step()); break;
       case 'delete':
       case 'backspace':
-        if (this.engine.selection) { e.preventDefault(); this.engine.deleteSelection(); }
+        if (this.engine.selection) { e.preventDefault(); this.deleteSelection(); }
         break;
       case 'enter': this.engine.commitFloating(); break;
       case 'escape': this.menus.close(); this.engine.deselect(); break;
@@ -244,6 +276,7 @@ export class RasterEditorComponent implements AfterViewInit, UnsavedWork {
     const item = Array.from(e.clipboardData?.items ?? []).find(i => i.type.startsWith('image/'));
     const file = item?.getAsFile();
     e.preventDefault();
+    if ((file || this.engine.hasClipboard) && !this.canDraw()) return;
 
     if (file) {
       const bitmap = await createImageBitmap(file);
@@ -287,8 +320,8 @@ export class RasterEditorComponent implements AfterViewInit, UnsavedWork {
 
   // --- file: open, save, export ----------------------------------------------
 
-  /** The picture's file life cycle. Its snapshot is the picture's pixels. */
-  readonly doc = new EditorDocument<ImageData>({
+  /** The picture's file life cycle. Its snapshot is every layer's pixels. */
+  readonly doc = new EditorDocument<LayerStack<ImageData>>({
     kind: 'raster',
     convertKind: 'image',
     exportFormats: IMAGE_EXPORTS,
@@ -296,17 +329,33 @@ export class RasterEditorComponent implements AfterViewInit, UnsavedWork {
     newLabel: 'New drawing',
     saveFileName: 'asset.png',
     load: blob => this.drawImage(blob),
-    encode: () => this.engine.toBlob(),
+    encode: () => this.encode(),
     exportFile: format => exportImage(this.api, this.engine.exportCanvas(), format),
     clear: () => {
       this.engine.reset(800, 600);
       this.width = 800;
       this.height = 600;
     },
-    snapshot: () => this.picture(),
-    isUnchanged: samePixels,
+    snapshot: () => {
+      this.engine.commitFloating();
+      return this.engine.capture();
+    },
+    isUnchanged: (saved, now) => sameLayers(saved, now, samePixels),
     isEmpty: () => false, // a blank canvas is still a picture
+    memoryUsage: () => this.engine?.memoryUsage() ?? { content: 0, history: 0 },
   });
+
+  /** The picture as a PNG. With more than one layer, the layers are stored inside it. */
+  private async encode(): Promise<Blob> {
+    const flat = await canvasToBlob(this.engine.exportCanvas(), 'image/png');
+    if (!needsLayerData(this.engine.capture())) return flat;
+    const layers: StoredLayer[] = await Promise.all(
+      this.engine.layerCanvases().map(async ({ name, visible, canvas }) => ({
+        name, visible, png: await bytesOf(await canvasToBlob(canvas, 'image/png')),
+      })),
+    );
+    return new Blob([embedLayers(await bytesOf(flat), layers)], { type: 'image/png' });
+  }
 
   hasUnsavedChanges() {
     return this.doc.hasUnsavedChanges();
@@ -331,26 +380,37 @@ export class RasterEditorComponent implements AfterViewInit, UnsavedWork {
     );
   }
 
-  /** Replaces the canvas with an image file. */
+  /** Replaces the canvas with an image file, with its layers if it was saved with some. */
   private async drawImage(blob: Blob): Promise<void> {
-    const url = URL.createObjectURL(blob);
+    const stored = extractLayers(await bytesOf(blob));
     try {
-      const img = new Image();
-      img.src = url;
-      await img.decode();
-      this.engine.loadImage(img);
-      this.width = this.engine.width;
-      this.height = this.engine.height;
+      if (stored) {
+        const images = await Promise.all(stored.map(l => decode(new Blob([l.png as BlobPart], { type: 'image/png' }))));
+        this.engine.loadLayers(stored.map(({ name, visible }, i) => ({ name, visible, image: images[i] })));
+      } else {
+        this.engine.loadImage(await decode(blob));
+      }
     } catch {
       throw new Error('That file could not be read as an image.');
-    } finally {
-      URL.revokeObjectURL(url);
     }
+    this.width = this.engine.width;
+    this.height = this.engine.height;
   }
+}
 
-  private picture(): ImageData {
-    const canvas = this.engine.exportCanvas();
-    return canvas.getContext('2d')!.getImageData(0, 0, canvas.width, canvas.height);
+async function bytesOf(blob: Blob): Promise<Uint8Array> {
+  return new Uint8Array(await blob.arrayBuffer());
+}
+
+async function decode(blob: Blob): Promise<HTMLImageElement> {
+  const url = URL.createObjectURL(blob);
+  try {
+    const img = new Image();
+    img.src = url;
+    await img.decode();
+    return img;
+  } finally {
+    URL.revokeObjectURL(url);
   }
 }
 

@@ -9,6 +9,7 @@ public sealed class AssetRulesTests
     [InlineData(AssetKind.Raster, ".png")]
     [InlineData(AssetKind.Raster, ".jpg")]
     [InlineData(AssetKind.Raster, ".webp")]
+    [InlineData(AssetKind.Pixel, ".png")]
     [InlineData(AssetKind.Vector, ".svg")]
     [InlineData(AssetKind.Audio, ".mp3")]
     [InlineData(AssetKind.Model, ".glb")]

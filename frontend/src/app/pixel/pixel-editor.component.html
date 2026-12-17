@@ -1,0 +1,106 @@
+<app-editor-frame #frame [doc]="doc">
+
+  <div tools class="topstack">
+    <div class="menubar">
+      <div class="menus">
+        <app-file-menu [doc]="doc" [menus]="menus" (library)="frame.libraryOpen.set(true)">
+          <label openItem class="menu-item">Open image…
+            <input type="file" accept="image/png,image/gif,image/webp" hidden (change)="onFile($event); menus.close()" />
+          </label>
+          <label exportOption class="menu-item" title="Each pixel becomes a sharp square this many pixels wide">Export scale
+            <select (change)="scale.set(+$any($event.target).value)">
+              @for (option of exportScales; track option) {
+                <option [value]="option" [selected]="scale() === option">{{ option }}× ({{ image().width * option }}×{{ image().height * option }})</option>
+              }
+            </select>
+          </label>
+        </app-file-menu>
+        <app-menu label="Image" [menus]="menus">
+          @for (size of sizePresets; track size) {
+            <button class="menu-item" (click)="resize(size, size)">{{ size }} × {{ size }}</button>
+          }
+          <div class="menu-sep"></div>
+          <div class="menu-item">Custom
+            <input type="number" [value]="width" (change)="width = +$any($event.target).value" min="1" [max]="maxSide" aria-label="Width" /> ×
+            <input type="number" [value]="height" (change)="height = +$any($event.target).value" min="1" [max]="maxSide" aria-label="Height" />
+          </div>
+          <button class="menu-item" (click)="resize(width, height)">Resize canvas</button>
+          <div class="menu-sep"></div>
+          <button class="menu-item" (click)="clear()">Clear layer</button>
+        </app-menu>
+        <app-menu label="View" [menus]="menus">
+          <button class="menu-item" (click)="grid.set(!grid())">{{ grid() ? 'Hide grid' : 'Show grid' }} <kbd>H</kbd></button>
+          <div class="menu-sep"></div>
+          <app-canvas-color [setting]="canvasColor" />
+        </app-menu>
+        <app-menu label="Settings" [menus]="menus">
+          <button class="menu-item" (click)="showHelp.set(!showHelp())">Keyboard shortcuts <kbd>?</kbd></button>
+        </app-menu>
+      </div>
+      <span class="grow"></span>
+      <button class="ghost zoom-level" (click)="zoom.reset()" title="Wheel zooms; middle-drag or Space+drag pans. Click for 100%.">{{ zoom.percent() }}%</button>
+      <button class="icon-btn" (click)="undo()" [disabled]="!history.canUndo()" title="Undo (Ctrl+Z)" aria-label="Undo">
+        <app-icon name="undo" />
+      </button>
+      <button class="icon-btn" (click)="redo()" [disabled]="!history.canRedo()" title="Redo (Ctrl+Shift+Z)" aria-label="Redo">
+        <app-icon name="redo" />
+      </button>
+    </div>
+
+    <div class="ribbon">
+      <app-color-bar [(primary)]="primary" [(secondary)]="secondary" [(active)]="activeColor" />
+      <div class="props" aria-label="Tool properties">
+        <span class="props-title">{{ toolLabel() }}</span>
+
+        @if (tool() === 'rect' || tool() === 'ellipse') {
+          <div class="opts-group">
+            <button class="icon-btn" [class.on]="!filled()" [attr.aria-pressed]="!filled()" title="Outline" aria-label="Outline" (click)="filled.set(false)"><app-icon name="mode-outline" /></button>
+            <button class="icon-btn" [class.on]="filled()" [attr.aria-pressed]="filled()" title="Filled" aria-label="Filled" (click)="filled.set(true)"><app-icon name="mode-fill" /></button>
+          </div>
+        }
+
+        <span class="readout muted">
+          {{ image().width }} × {{ image().height }}
+          @if (hover(); as cell) {
+            · {{ cell.x }}, {{ cell.y }}
+          }
+        </span>
+      </div>
+    </div>
+  </div>
+
+  <div class="fill ws">
+    <app-toolbox [tools]="tools" [active]="tool()" (pick)="tool.set($event)" />
+
+    <div class="scroller" appZoom #zoom="appZoom">
+      <div class="art checker"
+           [style.background-color]="canvasColor.value()"
+           [style.background-image]="canvasColor.value() ? 'none' : null"
+           [style.width.px]="image().width * cellSize()"
+           [style.height.px]="image().height * cellSize()"
+           [style.--cell]="cellSize() + 'px'"
+           [style.--line]="1 / zoom.level() + 'px'"
+           (pointerdown)="down($event)"
+           (pointermove)="move($event)"
+           (pointerup)="up()"
+           (pointercancel)="up()"
+           (pointerleave)="hover.set(null)"
+           (contextmenu)="$event.preventDefault()">
+        <canvas #canvas></canvas>
+        @if (grid()) {
+          <div class="grid"></div>
+        }
+        @if (hover(); as cell) {
+          <div class="hover" [style.left.px]="cell.x * cellSize()" [style.top.px]="cell.y * cellSize()"></div>
+        }
+      </div>
+    </div>
+
+    <app-layers-panel [stack]="stack()" (pick)="selectLayer($event)" (add)="addLayer()" (remove)="removeLayer($event)"
+                      (toggle)="toggleLayer($event)" (move)="moveLayer($event.id, $event.by)" />
+
+    @if (showHelp()) {
+      <app-shortcut-help [shortcuts]="shortcuts" />
+    }
+  </div>
+</app-editor-frame>
