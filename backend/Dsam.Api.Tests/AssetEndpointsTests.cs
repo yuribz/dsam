@@ -13,13 +13,13 @@ public sealed class AssetEndpointsTests : IDisposable
     private static readonly byte[] PngBytes = [0x89, 0x50, 0x4E, 0x47, 1, 2, 3];
 
     private readonly string _root = Path.Combine(Path.GetTempPath(), "dsam-endpoint-tests-" + Guid.NewGuid());
-    private readonly WebApplicationFactory<Program> _factory;
+    private readonly AppFactory _factory;
     private readonly HttpClient _client;
 
     public AssetEndpointsTests()
     {
         _factory = new AppFactory(_root);
-        _client = _factory.CreateClient();
+        _client = _factory.CreateSignedInClient("tester@example.com");
     }
 
     public void Dispose()
@@ -153,15 +153,5 @@ public sealed class AssetEndpointsTests : IDisposable
         Assert.Equal(HttpStatusCode.OK, response.StatusCode);
         var array = await ReadJsonAsync(response);
         return array.EnumerateArray().ToList();
-    }
-
-    /// <summary>Points the app's asset folder at a temporary directory and runs it as Development.</summary>
-    private sealed class AppFactory(string dataPath) : WebApplicationFactory<Program>
-    {
-        protected override void ConfigureWebHost(IWebHostBuilder builder)
-        {
-            builder.UseEnvironment("Development");
-            builder.UseSetting("Storage:DataPath", dataPath);
-        }
     }
 }

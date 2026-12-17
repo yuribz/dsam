@@ -6,3 +6,6 @@
 **/.angular
 .git
 **/publish
+
+**/.env
+**/.env.*

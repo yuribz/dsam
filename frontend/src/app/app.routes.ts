@@ -1,4 +1,5 @@
 import { Routes } from '@angular/router';
+import { logoutGuard } from './core/auth.service';
 import { warnUnsaved } from './core/unsaved';
 
 // Each editor is lazy-loaded, so the first page load stays small.
@@ -24,5 +25,6 @@ export const routes: Routes = [
     loadComponent: () => import('./model/model-editor.component').then(m => m.ModelEditorComponent),
     canDeactivate: [warnUnsaved],
   },
+  { path: 'logout', canActivate: [logoutGuard], children: [] },
   { path: '**', redirectTo: 'raster' },
 ];

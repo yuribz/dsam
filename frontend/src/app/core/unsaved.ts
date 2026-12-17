@@ -21,7 +21,7 @@ export const warnUnsaved: CanDeactivateFn<UnsavedWork> = async editor => {
   if (!(await editor.hasUnsavedChanges())) return true;
   const choice = await askChoice(
     'Save your work?',
-    'You have unsaved changes. Switching modes will lose them unless you save.',
+    'You have unsaved changes. Leaving this editor will lose them unless you save.',
     [
       { id: 'cancel', label: 'Cancel' },
       { id: 'discard', label: 'Discard', style: 'danger' },

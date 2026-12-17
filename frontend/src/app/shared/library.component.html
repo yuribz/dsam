@@ -3,7 +3,17 @@
     <h3>{{ kind() }} library</h3>
     <button class="icon" title="Close" aria-label="Close library" (click)="closed.emit()"><app-icon name="close" /></button>
   </div>
-  @if (assets().length === 0) {
+  @if (usage(); as u) {
+    <p class="muted usage">{{ formatMegabytes(u.used) }} of {{ formatMegabytes(u.limit) }} MB used, all modes</p>
+  }
+  @if (auth.state() === 'guest') {
+    <p class="muted">Kept for this browser session only. Sign in to keep it for good.</p>
+    <button (click)="auth.openLogin()">Sign in</button>
+  }
+  @if (auth.state() === 'expired') {
+    <p class="muted">Your session has ended. Sign in to see your library.</p>
+    <button (click)="auth.openLogin()">Sign in</button>
+  } @else if (assets().length === 0) {
     <p class="muted">Nothing saved yet.</p>
   }
   <ul>        

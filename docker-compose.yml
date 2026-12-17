@@ -4,6 +4,7 @@ services:
     image: dsam:latest
     ports:
       - "8080:8080"
+    env_file: .env
     volumes:
       - dsam-data:/data
     restart: unless-stopped

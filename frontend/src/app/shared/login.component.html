@@ -1,0 +1,37 @@
+<div class="backdrop" role="dialog" aria-modal="true" aria-labelledby="login-title" (keydown)="$event.stopPropagation()" (keydown.escape)="auth.dismissLogin()">
+  @if (step() === 'email') {
+    <form class="card" (submit)="sendCode($event)">
+      <h2 id="login-title">Sign in to DSAM</h2>
+      @if (auth.state() === 'expired') {
+        <p class="muted">Your session has ended. Sign in again to keep working; nothing on screen is lost.</p>
+      } @else {
+        <p class="muted">An account keeps your library after you close the browser. We'll email you a code; no password needed.</p>
+      }
+      <label>
+        Email
+        <input #field type="email" name="email" autocomplete="email" required
+          [value]="email()" (input)="email.set(field.value)" />
+      </label>
+      @if (error()) {
+        <p class="error" role="alert">{{ error() }}</p>
+      }
+      <button class="primary" type="submit" [disabled]="busy()">{{ busy() ? 'Sending…' : 'Email me a code' }}</button>
+      <button type="button" [disabled]="busy()" (click)="auth.dismissLogin()">Continue without signing in</button>
+    </form>
+  } @else {
+    <form class="card" (submit)="signIn($event)">
+      <h2 id="login-title">Check your email</h2>
+      <p class="muted">Enter the 6-digit code we sent to <strong>{{ email() }}</strong>. It expires in 10 minutes.</p>
+      <label>
+        Code
+        <input #field class="code" name="code" inputmode="numeric" autocomplete="one-time-code" maxlength="6" required
+          [value]="code()" (input)="code.set(field.value)" />
+      </label>
+      @if (error()) {
+        <p class="error" role="alert">{{ error() }}</p>
+      }
+      <button class="primary" type="submit" [disabled]="busy()">Sign in</button>
+      <button type="button" [disabled]="busy()" (click)="back()">Use a different email or resend</button>
+    </form>
+  }
+</div>

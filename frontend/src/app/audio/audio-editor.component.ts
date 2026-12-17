@@ -2,6 +2,7 @@ import {
   Component, ElementRef, HostListener, OnDestroy, OnInit, computed, effect, inject, signal, viewChildren,
 } from '@angular/core';
 import { firstValueFrom } from 'rxjs';
+import { AuthService } from '../core/auth.service';
 import { Asset, AssetService } from '../core/asset.service';
 import { EditorDocument } from '../core/editor-document';
 import { describeError } from '../core/errors';
@@ -32,6 +33,7 @@ const LANE_HEIGHT = 96;
 })
 export class AudioEditorComponent implements OnInit, OnDestroy, UnsavedWork {
   private api = inject(AssetService);
+  readonly auth = inject(AuthService);
   private waves = viewChildren<ElementRef<HTMLCanvasElement>>('wave');
 
   readonly laneHeight = LANE_HEIGHT;
@@ -80,6 +82,8 @@ export class AudioEditorComponent implements OnInit, OnDestroy, UnsavedWork {
   private recorder = new Recorder();
 
   constructor() {
+    effect(() => this.refreshLibrary()); // re-runs on sign-in and sign-out
+
     // Redraw the waveforms whenever tracks, canvases or the timeline length change.
     effect(() => {
       const tracks = this.tracks();
@@ -92,7 +96,6 @@ export class AudioEditorComponent implements OnInit, OnDestroy, UnsavedWork {
   }
 
   ngOnInit() {
-    this.refreshLibrary();
     this.doc.markSaved();
   }
 
@@ -421,6 +424,7 @@ export class AudioEditorComponent implements OnInit, OnDestroy, UnsavedWork {
   // --- load / save -----------------------------------------------------------
 
   private refreshLibrary() {
+    if (this.auth.state() === 'expired') return this.library.set([]);
     this.api.list('audio').subscribe(list => this.library.set(list));
   }
 

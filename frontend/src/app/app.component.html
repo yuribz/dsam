@@ -1,18 +1,32 @@
-<header class="topbar">
-  <strong class="logo">DSAM</strong>
-  <nav>
-    @for (m of modes; track m.path) {
-      <a [routerLink]="m.path" routerLinkActive="on" [title]="m.label" [attr.aria-label]="m.label"><app-icon [name]="m.icon" /></a>
-    }
-  </nav>
-  @let themeLabel = theme() === 'dark' ? 'Light theme' : 'Dark theme';
-  <button class="icon-btn theme-toggle" [title]="themeLabel" [attr.aria-label]="themeLabel" (click)="toggleTheme()">
-    <app-icon [name]="theme() === 'dark' ? 'sun' : 'moon'" />
-  </button>
-</header>
+@if (auth.state() !== 'loading') {
+  <header class="topbar" [attr.inert]="auth.loginOpen() ? '' : null">
+    <strong class="logo">DSAM</strong>
+    <nav>
+      @for (m of modes; track m.path) {
+        <a [routerLink]="m.path" routerLinkActive="on" [title]="m.label" [attr.aria-label]="m.label"><app-icon [name]="m.icon" /></a>
+      }
+    </nav>
+    <div class="account">
+      @if (auth.state() === 'signedIn') {
+        <span class="muted">{{ auth.email() }}</span>
+        <a class="btn icon-btn sign-out" routerLink="/logout" title="Sign out" aria-label="Sign out"><app-icon name="logout" /></a>
+      } @else {
+        <button class="icon-btn sign-in" title="Sign in" aria-label="Sign in" (click)="auth.openLogin()"><app-icon name="login" /></button>
+      }
+      @let themeLabel = theme() === 'dark' ? 'Light theme' : 'Dark theme';
+      <button class="icon-btn theme-toggle" [title]="themeLabel" [attr.aria-label]="themeLabel" (click)="toggleTheme()">
+        <app-icon [name]="theme() === 'dark' ? 'sun' : 'moon'" />
+      </button>
+    </div>
+  </header>
 
-<main class="page">
-  <router-outlet />
-</main>
+  <main class="page" [attr.inert]="auth.loginOpen() ? '' : null">
+    <router-outlet />
+  </main>
+
+  @if (auth.loginOpen()) {
+    <app-login />
+  }
+}
 
 <app-dialog />

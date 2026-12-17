@@ -10,3 +10,8 @@ frontend/.angular/
 
 # Desktop publish output
 publish/
+
+# Secrets. .env.example is the committed template.
+.env
+.env.*
+!.env.example

@@ -15,6 +15,12 @@ export interface Asset {
   updatedUtc: string;
 }
 
+/** How full the user's library is, in bytes. All modes share one limit. */
+export interface StorageUsage {
+  used: number;
+  limit: number;
+}
+
 export type ConvertKind = 'model' | 'image' | 'audio';
 
 export interface ConverterInfo {
@@ -45,6 +51,10 @@ export class AssetService {
 
   list(kind: AssetKind): Observable<Asset[]> {
     return this.http.get<Asset[]>(this.base, { params: { kind } });
+  }
+
+  usage(): Observable<StorageUsage> {
+    return this.http.get<StorageUsage>(`${this.base}/usage`);
   }
 
   download(asset: Asset): Observable<Blob> {

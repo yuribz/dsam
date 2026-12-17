@@ -57,7 +57,8 @@ internal static class Program
                 ContentRootPath = AppContext.BaseDirectory, // not the folder the user launched from
                 WebRootPath = "wwwroot",
             },
-            guard.InvokeAsync);
+            guard.InvokeAsync,
+            envFolder: dataDir);
 
         app.Configuration["Storage:DataPath"] ??= dataDir; // env Storage__DataPath still wins
         app.Urls.Clear();

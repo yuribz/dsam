@@ -1,0 +1,14 @@
+.account {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  margin-left: auto;
+}
+
+.sign-out {
+  color: inherit;
+}
+
+.sign-in {
+  font-size: 13px;
+}

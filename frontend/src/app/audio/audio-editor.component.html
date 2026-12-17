@@ -22,10 +22,14 @@
             <input type="file" accept="audio/*" hidden (change)="onFile($event); menus.close()" />
           </label>
           <div class="menu-sep"></div>
-          @for (a of library(); track a.id) {
-            <button class="menu-item" (click)="addFromLibrary(a)">Add “{{ a.name }}”</button>
-          } @empty {
-            <button class="menu-item" disabled>No saved audio</button>
+          @if (auth.state() === 'expired') {
+            <button class="menu-item" (click)="auth.openLogin()">Sign in to add saved audio…</button>
+          } @else {
+            @for (a of library(); track a.id) {
+              <button class="menu-item" (click)="addFromLibrary(a)">Add “{{ a.name }}”</button>
+            } @empty {
+              <button class="menu-item" disabled>No saved audio</button>
+            }
           }
           <div class="menu-sep"></div>
           <button class="menu-item" [disabled]="selectedId() === null" (click)="removeSelected()">Remove selected track</button>
