@@ -1,3 +1,4 @@
+import { IconComponent } from './icon.component';
 import { Component, effect, inject, input, output, signal } from '@angular/core';
 import { Asset, AssetKind, AssetService } from '../core/asset.service';
 import { askChoice } from '../core/dialog';
@@ -5,6 +6,7 @@ import { askChoice } from '../core/dialog';
 /** Lists saved assets of one kind. Reloads whenever `reloadToken` changes. */
 @Component({
   selector: 'app-library',
+  imports: [IconComponent],
   templateUrl: './library.component.html',
   styleUrl: './library.component.css',
 })

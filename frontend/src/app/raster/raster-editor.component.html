@@ -46,8 +46,9 @@
         @if (tool() === 'brush') {
           <div class="opts-group">
             @for (option of brushes; track option.id) {
-              <button [class.on]="brush() === option.id" [title]="option.label + ' (' + option.key + ')'" (click)="setBrush(option.id)">
-                {{ option.label }}
+              <button class="icon-btn" [class.on]="brush() === option.id" [title]="option.label + ' (' + option.key + ')'"
+                      [attr.aria-label]="option.label" [attr.aria-pressed]="brush() === option.id" (click)="setBrush(option.id)">
+                <app-icon [name]="'brush-' + option.id" />
               </button>
             }
           </div>
@@ -56,12 +57,14 @@
         @if (tool() === 'shape') {
           <div class="opts-group">
             @for (option of shapes; track option.id) {
-              <button [class.on]="shape() === option.id" (click)="setShape(option.id)">{{ option.label }}</button>
+              <button class="icon-btn" [class.on]="shape() === option.id" [title]="option.label" [attr.aria-label]="option.label"
+                      [attr.aria-pressed]="shape() === option.id" (click)="setShape(option.id)"><app-icon [name]="option.id" /></button>
             }
           </div>
           <div class="opts-group">
             @for (option of shapeModes; track option.id) {
-              <button [class.on]="shapeMode() === option.id" (click)="setShapeMode(option.id)">{{ option.label }}</button>
+              <button class="icon-btn" [class.on]="shapeMode() === option.id" [title]="option.label" [attr.aria-label]="option.label"
+                      [attr.aria-pressed]="shapeMode() === option.id" (click)="setShapeMode(option.id)"><app-icon [name]="'mode-' + option.id" /></button>
             }
           </div>
         }

@@ -39,7 +39,7 @@
     </div>
 
     <div class="ribbon">
-      <app-color-bar primaryLabel="Stroke" secondaryLabel="Fill"
+      <app-color-bar primaryLabel="Stroke" secondaryLabel="Fill" [primaryRing]="true"
                      [primary]="stroke()" (primaryChange)="stroke.set($event)"
                      [secondary]="fill()" (secondaryChange)="fill.set($event); useFill = true"
                      [(active)]="activeColor" />
@@ -62,7 +62,8 @@
         } @else if (tool() === 'builder') {
           <div class="opts-group">
             @for (op of booleanOps; track op.id) {
-              <button [disabled]="selected().length < 2" [title]="op.hint" (click)="combine(op.id)">{{ op.label }}</button>
+              <button class="icon-btn" [disabled]="selected().length < 2" [title]="op.label + ': ' + op.hint" [attr.aria-label]="op.label"
+                      (click)="combine(op.id)"><app-icon [name]="op.id" /></button>
             }
           </div>
           <span class="muted">
@@ -72,7 +73,8 @@
           <span class="muted">Click a shape to delete it</span>
         } @else {
           @if (tool() === 'rect' || tool() === 'ellipse' || tool() === 'curve') {
-            <label><input type="checkbox" [(ngModel)]="useFill" /> Fill</label>
+            <button class="icon-btn" [class.on]="useFill" [attr.aria-pressed]="useFill" title="Fill the shape" aria-label="Fill"
+                    (click)="useFill = !useFill"><app-icon name="fill" /></button>
           }
           <label class="opts-row">Width
             <input type="range" min="1" max="40" [(ngModel)]="width" />

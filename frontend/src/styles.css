@@ -38,7 +38,7 @@
 }
 /* :where() keeps this weaker than any class that styles its own field. */
 :where(input:not([type="range"]):not([type="checkbox"]):not([type="color"])) { background: var(--field); color: var(--ink); }
-.theme-toggle { margin-left: auto; font-size: 13px; }
+.theme-toggle { margin-left: auto; }
 
 * { box-sizing: border-box; }
 body { margin: 0; height: 100vh; overflow: hidden; }
@@ -52,7 +52,7 @@ body { margin: 0; height: 100vh; overflow: hidden; }
 .logo { letter-spacing: 1px; }
 .topbar nav { display: flex; gap: 4px; }
 .topbar nav a {
-  padding: 6px 12px; border-radius: 6px; color: var(--ink); text-decoration: none;
+  display: inline-flex; padding: 7px 12px; border-radius: 6px; color: var(--ink); text-decoration: none;
 }
 .topbar nav a:hover { background: var(--bg); }
 .topbar nav a.on { background: var(--accent); color: #fff; }
@@ -155,14 +155,16 @@ select { font: inherit; padding: 5px 6px; border: 1px solid var(--line); border-
 .ribbon { display: flex; align-items: center; gap: 12px; min-height: 66px; }
 .ribbon > .props { flex: 1; min-width: 0; padding-left: 12px; border-left: 1px solid var(--line); }
 .colorbar { display: flex; align-items: center; gap: 6px; }
-.colorbar .cb-slot { display: flex; flex-direction: column; align-items: center; gap: 4px; width: 54px; padding: 4px 0; font-size: 11px; border-color: transparent; background: transparent; }
+.colorbar .cb-slot { display: flex; flex-direction: column; align-items: center; justify-content: center; width: 42px; padding: 5px 0; border-color: transparent; background: transparent; }
 .colorbar .cb-slot.active { background: var(--selected); border-color: var(--accent); }
 .cb-color { display: block; flex: none; width: 30px; height: 30px; border-radius: 50%; border: 2px solid #fff; box-shadow: 0 0 0 1px var(--line); }
 .colorbar .cb-swap { padding: 2px 6px; border-color: transparent; background: transparent; }
 .cb-palette { display: grid; grid-template-columns: repeat(10, 18px); grid-auto-rows: 18px; gap: 4px; margin: 0 4px; }
 .colorbar .cb-chip { padding: 0; border-radius: 50%; border: 1px solid rgba(128, 128, 128, 0.55); }
 .colorbar .cb-chip:disabled { opacity: 1; background: transparent; border-color: var(--line); }
-.colorbar .cb-edit { display: flex; flex-direction: column; align-items: center; gap: 4px; padding: 4px 6px; font-size: 11px; border-color: transparent; background: transparent; }
+.colorbar .cb-edit { display: flex; padding: 5px; border-color: transparent; background: transparent; }
+.cb-color.ring { position: relative; }
+.cb-color.ring::after { content: ''; position: absolute; inset: 7px; border-radius: 50%; background: var(--panel); border: 2px solid #fff; }
 .cb-wheel { width: 30px; height: 30px; border-radius: 50%; background: conic-gradient(#f00, #ff0, #0f0, #0ff, #00f, #f0f, #f00); }
 
 /* "Edit colors" pop-up */
@@ -208,7 +210,7 @@ button.menu-item:hover:not(:disabled) { background: var(--hover); border-color: 
 .props { display: flex; flex-wrap: wrap; align-items: center; gap: 12px; font-size: 13px; }
 .props-title { font-weight: 600; min-width: 60px; }
 .props .opts-group { display: flex; gap: 4px; }
-.props .opts-group button { padding: 4px 8px; font-size: 13px; }
+.props .opts-group button:not(.icon-btn) { padding: 4px 8px; font-size: 13px; }
 .opts-row { display: inline-flex; align-items: center; gap: 6px; }
 .opts-row input[type="range"] { width: 120px; }
 .opts-row .val { min-width: 26px; text-align: right; font-variant-numeric: tabular-nums; color: var(--muted); }
@@ -249,7 +251,7 @@ button.menu-item:hover:not(:disabled) { background: var(--hover); border-color: 
 .lane-head { display: flex; flex-direction: column; justify-content: center; gap: 4px; padding: 6px 8px; border-bottom: 1px solid var(--line); border-right: 1px solid var(--line); font-size: 12px; cursor: pointer; }
 .lane-head.sel { background: var(--selected); }
 .lane-row { display: flex; align-items: center; gap: 6px; font-size: 12px; }
-.lane-row button { padding: 1px 8px; font-size: 12px; }
+.lane-row button { display: inline-flex; padding: 2px 5px; }
 .lane-row input[type="number"] { width: 58px; padding: 2px 4px; font-size: 12px; }
 .lane-row input[type="range"] { width: 90px; }
 .lane-name { flex: 1; min-width: 0; font: inherit; font-weight: 600; padding: 2px 4px; border: 1px solid transparent; border-radius: 4px; background: transparent; }

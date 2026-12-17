@@ -78,9 +78,9 @@
         </label>
 
         <div class="opts-group">
-          <button class="primary" (click)="applyEffectsToTrack()">Apply</button>
-          <button (click)="normalizeTrack()" title="Make the loudest point -1 dB">Normalize</button>
-          <button (click)="resetEffects()">Reset</button>
+          <button class="icon-btn primary" (click)="applyEffectsToTrack()" title="Apply effects" aria-label="Apply effects"><app-icon name="check" /></button>
+          <button class="icon-btn" (click)="normalizeTrack()" title="Normalize: make the loudest point -1 dB" aria-label="Normalize"><app-icon name="normalize" /></button>
+          <button class="icon-btn" (click)="resetEffects()" title="Reset effects" aria-label="Reset effects"><app-icon name="reset" /></button>
         </div>
       </div>
     </div>
@@ -94,11 +94,11 @@
             <div class="lane-row">
               <input class="lane-name" [value]="t.name" (keydown)="$event.stopPropagation()"
                      (input)="patch(t.id, { name: $any($event.target).value })" />
-              <button class="icon" title="Remove track" (click)="removeTrack(t.id)">✕</button>
+              <button class="icon" title="Remove track" aria-label="Remove track" (click)="removeTrack(t.id)"><app-icon name="close" /></button>
             </div>
             <div class="lane-row">
-              <button [class.on]="t.muted" (click)="patch(t.id, { muted: !t.muted })" title="Mute">M</button>
-              <button [class.on]="t.solo" (click)="patch(t.id, { solo: !t.solo })" title="Solo">S</button>
+              <button [class.on]="t.muted" (click)="patch(t.id, { muted: !t.muted })" title="Mute" aria-label="Mute" [attr.aria-pressed]="t.muted"><app-icon name="mute" /></button>
+              <button [class.on]="t.solo" (click)="patch(t.id, { solo: !t.solo })" title="Solo" aria-label="Solo" [attr.aria-pressed]="t.solo"><app-icon name="solo" /></button>
               <label title="Where this track starts on the timeline">Start
                 <input type="number" step="0.05" min="0" [value]="t.offset"
                        (change)="patch(t.id, { offset: nonNegative($any($event.target).value) })"

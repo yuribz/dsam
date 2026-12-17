@@ -1,10 +1,11 @@
 import { Component, effect, signal } from '@angular/core';
 import { RouterLink, RouterLinkActive, RouterOutlet } from '@angular/router';
+import { IconComponent } from './shared/icon.component';
 import { DialogComponent } from './shared/dialog.component';
 
 @Component({
   selector: 'app-root',
-  imports: [RouterOutlet, RouterLink, RouterLinkActive, DialogComponent],
+  imports: [RouterOutlet, RouterLink, RouterLinkActive, DialogComponent, IconComponent],
   templateUrl: './app.component.html',
   styleUrl: './app.component.css',
 })
@@ -24,9 +25,9 @@ export class AppComponent {
   }
 
   readonly modes = [
-    { path: 'raster', label: 'Raster' },
-    { path: 'vector', label: 'Vector' },
-    { path: 'audio', label: 'Audio' },
-    { path: 'model', label: '3D' },
+    { path: 'raster', label: 'Raster', icon: 'image' },
+    { path: 'vector', label: 'Vector', icon: 'node' },
+    { path: 'audio', label: 'Audio', icon: 'wave' },
+    { path: 'model', label: '3D', icon: 'cube' },
   ];
 }

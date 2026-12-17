@@ -48,16 +48,14 @@
         <span class="props-title">{{ toolLabel() }}</span>
 
         @if (mode() === 'scale') {
-          <label class="opts-row">
-            <input type="checkbox" [checked]="uniform()" (change)="uniform.set($any($event.target).checked)" />
-            Keep scale proportional
-          </label>
+          <button class="icon-btn" [class.on]="uniform()" [attr.aria-pressed]="uniform()" title="Keep scale proportional"
+                  aria-label="Keep scale proportional" (click)="uniform.set(!uniform())"><app-icon name="link" /></button>
         }
 
         <div class="opts-group">
-          <button [disabled]="!canCopy()" (click)="scene.copy()" title="Ctrl+C">Copy</button>
-          <button [disabled]="!canCopy()" (click)="scene.duplicate()" title="Ctrl+D">Duplicate</button>
-          <button class="danger" [disabled]="!canDelete()" (click)="scene.deleteSelected()" title="Delete">Delete</button>
+          <button [disabled]="!canCopy()" (click)="scene.copy()" class="icon-btn" title="Copy (Ctrl+C)" aria-label="Copy"><app-icon name="copy" /></button>
+          <button [disabled]="!canCopy()" (click)="scene.duplicate()" class="icon-btn" title="Duplicate (Ctrl+D)" aria-label="Duplicate"><app-icon name="duplicate" /></button>
+          <button class="icon-btn danger" [disabled]="!canDelete()" (click)="scene.deleteSelected()" title="Delete (Del)" aria-label="Delete"><app-icon name="clear" /></button>
         </div>
       </div>
     </div>

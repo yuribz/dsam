@@ -1,3 +1,4 @@
+import { IconComponent } from '../shared/icon.component';
 import {
   AfterViewInit, Component, ElementRef, HostListener, NgZone, OnDestroy, computed, inject, signal, viewChild,
 } from '@angular/core';
@@ -19,7 +20,7 @@ import { EXPORTS, MODEL_SHORTCUTS, tools } from './model-tools';
 @Component({
   selector: 'app-model-editor',
   imports: [
-    EditorFrameComponent, FileMenuComponent, MenuComponent, ColorBarComponent, ToolboxComponent, ShortcutHelpComponent,
+    EditorFrameComponent, FileMenuComponent, MenuComponent, ColorBarComponent, ToolboxComponent, ShortcutHelpComponent, IconComponent,
   ],
   templateUrl: './model-editor.component.html',
   styleUrl: './model-editor.component.css',

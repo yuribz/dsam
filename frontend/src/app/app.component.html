@@ -2,10 +2,13 @@
   <strong class="logo">DSAM</strong>
   <nav>
     @for (m of modes; track m.path) {
-      <a [routerLink]="m.path" routerLinkActive="on">{{ m.label }}</a>
+      <a [routerLink]="m.path" routerLinkActive="on" [title]="m.label" [attr.aria-label]="m.label"><app-icon [name]="m.icon" /></a>
     }
   </nav>
-  <button class="theme-toggle" (click)="toggleTheme()">{{ theme() === 'dark' ? 'Light theme' : 'Dark theme' }}</button>
+  @let themeLabel = theme() === 'dark' ? 'Light theme' : 'Dark theme';
+  <button class="icon-btn theme-toggle" [title]="themeLabel" [attr.aria-label]="themeLabel" (click)="toggleTheme()">
+    <app-icon [name]="theme() === 'dark' ? 'sun' : 'moon'" />
+  </button>
 </header>
 
 <main class="page">

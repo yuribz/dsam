@@ -1,4 +1,5 @@
 import { Component, ElementRef, computed, input, model, signal, viewChild } from '@angular/core';
+import { IconComponent } from './icon.component';
 import { hexToHsv, hsvToHex, normalizeHex } from './color';
 
 type Slot = 'primary' | 'secondary';
@@ -17,6 +18,7 @@ const COLUMNS = 10;
  */
 @Component({
   selector: 'app-color-bar',
+  imports: [IconComponent],
   templateUrl: './color-bar.component.html',
   styleUrl: './color-bar.component.css',
 })
@@ -27,6 +29,8 @@ export class ColorBarComponent {
   active = model<Slot>('primary');
   primaryLabel = input('Color 1');
   secondaryLabel = input('Color 2');
+  /** Draws the first swatch as a ring, for a stroke colour. */
+  primaryRing = input(false);
   /** Only one colour (the 3D editor): hides the second slot and the swap button. */
   single = input(false);
 

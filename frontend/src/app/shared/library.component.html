@@ -1,7 +1,7 @@
 <aside class="library" (mouseleave) = "closed.emit()">
   <div class="library-head">
     <h3>{{ kind() }} library</h3>
-    <button class="icon" title="Close" aria-label="Close library" (click)="closed.emit()">✕</button>
+    <button class="icon" title="Close" aria-label="Close library" (click)="closed.emit()"><app-icon name="close" /></button>
   </div>
   @if (assets().length === 0) {
     <p class="muted">Nothing saved yet.</p>
@@ -10,7 +10,7 @@
     @for (a of assets(); track a.id) {
       <li [class.active]="a.id === selectedId()">
         <button class="link" [title]="a.name" (click)="open.emit(a)">{{ a.name }}</button>
-        <button class="icon" title="Delete" (click)="remove(a)">✕</button>
+        <button class="icon" title="Delete" aria-label="Delete" (click)="remove(a)"><app-icon name="clear" /></button>
         <small>{{ formatSize(a.size) }} · {{ a.extension }}</small>
       </li>
     }
